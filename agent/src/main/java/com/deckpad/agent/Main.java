@@ -32,7 +32,7 @@ public class Main {
         });
 
         // Only accept connections from this PC for now (USB via adb reverse).
-        app.start("127.0.0.1", 8080);
-        System.out.println("DeckPad agent running on ws://127.0.0.1:8080/ws");
+        app.start("0.0.0.0", 8080);
+        System.out.println("DeckPad agent running on ws://0.0.0.0:8080/ws");
     }
 }
