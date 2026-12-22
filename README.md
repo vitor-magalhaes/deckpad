@@ -26,7 +26,7 @@ flowchart TB
 
 ## Roadmap
 
-- [ ] Agent: WebSocket server that opens an app
+- [x] Agent: WebSocket server that opens an app
 - [ ] Android app: one button that triggers the agent
 - [ ] Configurable button grid (JSON)
 - [ ] System tray icon and start with Windows
