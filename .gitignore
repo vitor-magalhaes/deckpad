@@ -1,0 +1,13 @@
+# Java / Maven
+target/
+*.class
+# IntelliJ / Android Studio
+.idea/
+*.iml
+# Android
+build/
+.gradle/
+local.properties
+# OS
+.DS_Store
+Thumbs.db
