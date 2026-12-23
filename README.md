@@ -97,6 +97,10 @@ Edit `%APPDATA%\DeckPad\buttons.json` and restart the agent. The tablet picks up
 - Targets for `open` are validated against an allow-list of schemes.
 - Traffic is **not encrypted** (`ws://`), so use it on a trusted home network.
 
+## Design decisions
+
+Short notes on why things are built this way are in [`docs/decisions`](docs/decisions).
+
 ## Tested on
 
 - PC: Windows 11, Java 21
