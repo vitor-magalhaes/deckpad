@@ -2,37 +2,78 @@ package com.deckpad.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.javalin.Javalin;
+import io.javalin.websocket.WsContext;
+
+import java.nio.file.Path;
+import java.util.List;
 
 public class Main {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        Path configPath = Path.of(args.length > 0 ? args[0] : "buttons.json");
+        ButtonConfig config = ButtonConfig.load(configPath);
+        System.out.println("Loaded " + config.buttons().size() + " buttons from "
+                + configPath.toAbsolutePath());
+
         Javalin app = Javalin.create();
 
         app.ws("/ws", ws -> {
-            ws.onConnect(ctx -> System.out.println("Client connected"));
+            ws.onConnect(ctx -> {
+                System.out.println("Client connected");
+                ctx.send(buttonsMessage(config.buttons()));
+            });
             ws.onClose(ctx -> System.out.println("Client disconnected"));
             ws.onMessage(ctx -> {
                 try {
                     JsonNode msg = MAPPER.readTree(ctx.message());
-                    String action = msg.path("action").asText();
-                    String target = msg.path("target").asText();
-
-                    if ("open".equals(action) && ActionExecutor.open(target)) {
-                        ctx.send("{\"status\":\"ok\"}");
-                    } else {
-                        ctx.send("{\"status\":\"error\",\"message\":\"unknown or blocked action\"}");
+                    if ("press".equals(msg.path("type").asText())) {
+                        handlePress(config, msg.path("id").asText(), ctx);
                     }
                 } catch (Exception e) {
-                    ctx.send("{\"status\":\"error\",\"message\":\"invalid message\"}");
+                    ctx.send(result("error", null));
                 }
             });
         });
 
-        // Only accept connections from this PC for now (USB via adb reverse).
+        // Listens on the local network so the tablet can connect over Wi-Fi.
         app.start("0.0.0.0", 8080);
         System.out.println("DeckPad agent running on ws://0.0.0.0:8080/ws");
+    }
+
+    private static void handlePress(ButtonConfig config, String id, WsContext ctx) {
+        var button = config.find(id);
+        if (button.isPresent()
+                && "open".equals(button.get().action())
+                && ActionExecutor.open(button.get().target())) {
+            ctx.send(result("ok", id));
+        } else {
+            ctx.send(result("error", id));
+        }
+    }
+
+    // The tablet only receives id and label, never the target.
+    private static String buttonsMessage(List<ButtonConfig.Button> buttons) {
+        ObjectNode msg = MAPPER.createObjectNode();
+        msg.put("type", "buttons");
+        ArrayNode list = msg.putArray("buttons");
+        for (ButtonConfig.Button b : buttons) {
+            list.addObject().put("id", b.id()).put("label", b.label());
+        }
+        return msg.toString();
+    }
+
+    private static String result(String status, String id) {
+        ObjectNode msg = MAPPER.createObjectNode();
+        msg.put("type", "result");
+        msg.put("status", status);
+        if (id != null) {
+            msg.put("id", id);
+        }
+        return msg.toString();
     }
 }

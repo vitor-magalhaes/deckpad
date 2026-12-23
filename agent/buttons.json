@@ -1,0 +1,6 @@
+[
+  {"id": "spotify", "label": "Spotify", "action": "open", "target": "spotify:"},
+  {"id": "discord", "label": "Discord", "action": "open", "target": "discord://"},
+  {"id": "steam", "label": "Steam", "action": "open", "target": "steam://open/main"},
+  {"id": "youtube", "label": "YouTube", "action": "open", "target": "https://www.youtube.com"}
+]
