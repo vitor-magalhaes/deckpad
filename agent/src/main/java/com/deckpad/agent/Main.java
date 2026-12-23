@@ -20,15 +20,26 @@ public class Main {
         System.out.println("Loaded " + config.buttons().size() + " buttons from "
                 + configPath.toAbsolutePath());
 
+        Pairing pairing = new Pairing(Path.of("token.txt"));
+        System.out.println("Pairing code: " + pairing.token());
+
         Javalin app = Javalin.create();
 
         app.ws("/ws", ws -> {
             ws.onConnect(ctx -> {
+                if (!pairing.matches(ctx.queryParam("token"))) {
+                    System.out.println("Rejected client: wrong pairing code");
+                    ctx.closeSession(4001, "unauthorized");
+                    return;
+                }
                 System.out.println("Client connected");
                 ctx.send(buttonsMessage(config.buttons()));
             });
             ws.onClose(ctx -> System.out.println("Client disconnected"));
             ws.onMessage(ctx -> {
+                if (!pairing.matches(ctx.queryParam("token"))) {
+                    return;
+                }
                 try {
                     JsonNode msg = MAPPER.readTree(ctx.message());
                     if ("press".equals(msg.path("type").asText())) {
