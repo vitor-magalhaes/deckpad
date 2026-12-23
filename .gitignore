@@ -11,3 +11,9 @@ local.properties
 # OS
 .DS_Store
 Thumbs.db.vscode/
+agent/token.txt
+
+.vscode/
+agent/dist/
+agent/dist-input/
+agent/token.txt

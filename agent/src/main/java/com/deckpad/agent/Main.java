@@ -15,12 +15,14 @@ public class Main {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     public static void main(String[] args) throws Exception {
-        Path configPath = Path.of(args.length > 0 ? args[0] : "buttons.json");
+        Path dataDir = AppDir.dir();
+        System.out.println("Data folder: " + dataDir);
+        Path configPath = args.length > 0 ? Path.of(args[0]) : dataDir.resolve("buttons.json");
         ButtonConfig config = ButtonConfig.load(configPath);
         System.out.println("Loaded " + config.buttons().size() + " buttons from "
                 + configPath.toAbsolutePath());
 
-        Pairing pairing = new Pairing(Path.of("token.txt"));
+        Pairing pairing = new Pairing(dataDir.resolve("token.txt"));
         System.out.println("Pairing code: " + pairing.token());
 
         Javalin app = Javalin.create();
@@ -54,6 +56,10 @@ public class Main {
         // Listens on the local network so the tablet can connect over Wi-Fi.
         app.start("0.0.0.0", 8080);
         System.out.println("DeckPad agent running on ws://0.0.0.0:8080/ws");
+            Tray.init(pairing.token(), 8080, () -> {
+            app.stop();
+            System.exit(0);
+        });
     }
 
     private static void handlePress(ButtonConfig config, String id, WsContext ctx) {

@@ -27,9 +27,9 @@ flowchart TB
 ## Roadmap
 
 - [x] Agent: WebSocket server that opens an app
-- [ ] Android app: one button that triggers the agent
-- [ ] Configurable button grid (JSON)
-- [ ] System tray icon and start with Windows
+- [x] Android app: one button that triggers the agent
+- [x] Configurable button grid (JSON)
+- [x] System tray icon and start with Windows
 - [ ] USB connection via `adb reverse`, Wi-Fi fallback
 - [ ] Installer (`jpackage`)
 - [ ] Button state feedback and profiles
