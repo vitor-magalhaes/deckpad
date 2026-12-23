@@ -2,5 +2,11 @@
   {"id": "spotify", "label": "Spotify", "action": "open", "target": "spotify:"},
   {"id": "discord", "label": "Discord", "action": "open", "target": "discord://"},
   {"id": "steam", "label": "Steam", "action": "open", "target": "steam://open/main"},
-  {"id": "youtube", "label": "YouTube", "action": "open", "target": "https://www.youtube.com"}
+  {"id": "youtube", "label": "YouTube", "action": "open", "target": "https://www.youtube.com"},
+  {"id": "play-pause", "label": "Play / Pause", "action": "media", "target": "play_pause"},
+  {"id": "previous", "label": "Previous", "action": "media", "target": "previous"},
+  {"id": "next", "label": "Next", "action": "media", "target": "next"},
+  {"id": "vol-down", "label": "Vol -", "action": "media", "target": "volume_down"},
+  {"id": "vol-up", "label": "Vol +", "action": "media", "target": "volume_up"},
+  {"id": "mute", "label": "Mute", "action": "media", "target": "mute"}
 ]

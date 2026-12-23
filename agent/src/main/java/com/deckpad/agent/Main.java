@@ -47,13 +47,16 @@ public class Main {
 
     private static void handlePress(ButtonConfig config, String id, WsContext ctx) {
         var button = config.find(id);
-        if (button.isPresent()
-                && "open".equals(button.get().action())
-                && ActionExecutor.open(button.get().target())) {
-            ctx.send(result("ok", id));
-        } else {
-            ctx.send(result("error", id));
+        boolean ok = false;
+        if (button.isPresent()) {
+            ButtonConfig.Button b = button.get();
+            ok = switch (String.valueOf(b.action())) {
+                case "open" -> ActionExecutor.open(b.target());
+                case "media" -> MediaKeys.press(b.target());
+                default -> false;
+            };
         }
+        ctx.send(result(ok ? "ok" : "error", id));
     }
 
     // The tablet only receives id and label, never the target.
