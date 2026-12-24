@@ -83,7 +83,7 @@ public class Main {
         msg.put("type", "buttons");
         ArrayNode list = msg.putArray("buttons");
         for (ButtonConfig.Button b : buttons) {
-            list.addObject().put("id", b.id()).put("label", b.label());
+            list.addObject().put("id", b.id()).put("label", b.label()).put("action", b.action());
         }
         return msg.toString();
     }
