@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.javalin.Javalin;
 import io.javalin.websocket.WsContext;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -22,10 +23,30 @@ public class Main {
         System.out.println("Loaded " + config.buttons().size() + " buttons from "
                 + configPath.toAbsolutePath());
 
+        Path iconsDir = dataDir.resolve("icons").toAbsolutePath().normalize();
+        Files.createDirectories(iconsDir);
+
         Pairing pairing = new Pairing(dataDir.resolve("token.txt"));
         System.out.println("Pairing code: " + pairing.token());
 
         Javalin app = Javalin.create();
+
+        // Icons are served only to clients that know the pairing code.
+        app.get("/icons/{name}", ctx -> {
+            if (!pairing.matches(ctx.queryParam("token"))) {
+                ctx.status(401);
+                return;
+            }
+            String name = ctx.pathParam("name");
+            Path file = iconsDir.resolve(name).normalize();
+            if (!name.matches("[\\w.-]+\\.png") || !file.startsWith(iconsDir) || !Files.isRegularFile(file)) {
+                ctx.status(404);
+                return;
+            }
+            ctx.contentType("image/png");
+            ctx.header("Cache-Control", "max-age=3600");
+            ctx.result(Files.readAllBytes(file));
+        });
 
         app.ws("/ws", ws -> {
             ws.onConnect(ctx -> {
@@ -35,7 +56,7 @@ public class Main {
                     return;
                 }
                 System.out.println("Client connected");
-                ctx.send(buttonsMessage(config.buttons()));
+                ctx.send(buttonsMessage(config.buttons(), iconsDir));
             });
             ws.onClose(ctx -> System.out.println("Client disconnected"));
             ws.onMessage(ctx -> {
@@ -56,7 +77,8 @@ public class Main {
         // Listens on the local network so the tablet can connect over Wi-Fi.
         app.start("0.0.0.0", 8080);
         System.out.println("DeckPad agent running on ws://0.0.0.0:8080/ws");
-            Tray.init(pairing.token(), 8080, () -> {
+
+        Tray.init(pairing.token(), 8080, () -> {
             app.stop();
             System.exit(0);
         });
@@ -77,13 +99,20 @@ public class Main {
         ctx.send(result(ok ? "ok" : "error", id));
     }
 
-    // The tablet only receives id and label, never the target.
-    private static String buttonsMessage(List<ButtonConfig.Button> buttons) {
+    // The tablet never receives the target of a button, only what it needs to draw it.
+    private static String buttonsMessage(List<ButtonConfig.Button> buttons, Path iconsDir) {
         ObjectNode msg = MAPPER.createObjectNode();
         msg.put("type", "buttons");
         ArrayNode list = msg.putArray("buttons");
         for (ButtonConfig.Button b : buttons) {
-            list.addObject().put("id", b.id()).put("label", b.label()).put("action", b.action());
+            ObjectNode node = list.addObject();
+            node.put("id", b.id());
+            node.put("label", b.label());
+            node.put("action", b.action());
+            String iconName = b.id() + ".png";
+            if (Files.isRegularFile(iconsDir.resolve(iconName))) {
+                node.put("icon", iconName);
+            }
         }
         return msg.toString();
     }
