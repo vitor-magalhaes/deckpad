@@ -4,14 +4,15 @@ Turn an old Android tablet into a customizable Stream Deck for your PC.
 
 A lightweight Java agent runs in the Windows system tray and executes actions
 (open apps and games, media keys). A native Android app shows a home page with a
-clock and media controls, plus an apps page with icons, and sends button presses
-to the agent over the local network.
+clock, a now playing card and media controls, plus an apps page with icons, and
+sends button presses to the agent over the local network.
 
 ![DeckPad on a tablet](docs/images/tablet.jpg)
 
 ## Features
 
-- Home page with a large clock, the date and media controls
+- Home page with a large clock, the date, a now playing card and media controls
+- Now playing: title, artist, cover art and progress bar of whatever plays on the PC (Spotify, browser, ...)
 - Apps page: a grid of tiles with icons, defined in a JSON file on the PC
 - Open apps, games and websites (`spotify:`, `steam://rungameid/...`, `https://...`)
 - Launch any Start Menu shortcut, `.exe` or Steam game shortcut
@@ -27,22 +28,30 @@ to the agent over the local network.
 flowchart TB
   subgraph Tablet["Android tablet (Java, API 19+)"]
     UI[Home and Apps pages] --> WS[WebSocket client]
-    UI --> IMG[Icon loader]
+    UI --> IMG[Icon and cover loader]
   end
   WS <-->|"Wi-Fi, pairing code"| SRV
-  IMG -->|"HTTP GET /icons"| ICONS
+  IMG -->|"HTTP GET /icons, /cover"| HTTP
   subgraph PC["PC agent (Java 21, Windows)"]
     SRV[WebSocket server] --> EXE[Action executor]
+    HTTP[HTTP routes] --- ICONS[(icons folder)]
     CFG[(buttons.json)] --> SRV
-    ICONS[(icons folder)]
     EXE --> MEDIA[Media keys via JNA]
+    NP[Now playing helper] --> SRV
+    NP --> HTTP
   end
   EXE --> APPS[Spotify, Steam, Discord, ...]
+  PS["PowerShell script"] -->|"JSON lines"| NP
+  WIN["Windows media session"] --> PS
 ```
 
 The tablet only receives what it needs to draw each button: id, label, kind of
 action and icon name. What a button actually does lives in `buttons.json` on the
 PC, so a client can never ask the agent to run something that was not configured.
+
+The now playing helper (a PowerShell script bundled in the jar) only runs while a
+tablet is connected. It reports changes only, the cover is sent over HTTP when the
+track changes, and the tablet animates the progress bar by itself.
 
 ## Getting started
 
@@ -112,7 +121,7 @@ Buttons with the `media` action appear on the Home page, all others on the Apps 
 
 ## Security
 
-- Every connection, and every icon request, must present the pairing code.
+- Every connection, and every icon or cover request, must present the pairing code.
 - The tablet sends button IDs only, never commands.
 - Targets for `open` are validated against an allow-list of schemes, and `launch` only runs `.lnk`, `.exe` and `.url` files.
 - Traffic is **not encrypted** (`ws://`, `http://`), so use it on a trusted home network.
@@ -138,7 +147,7 @@ Short notes on why things are built this way are in [`docs/decisions`](docs/deci
 - [x] Launch action for shortcuts, executables and Steam games
 - [x] Home page with clock and media controls
 - [x] Apps page with icons
-- [ ] Now playing (title, artist, cover art, progress)
+- [x] Now playing (title, artist, cover art, progress)
 - [ ] Installer
 - [ ] More actions: keyboard shortcuts, scripts, system actions (lock, sleep)
 - [ ] PC stats (CPU, RAM, GPU temperature)
@@ -147,4 +156,4 @@ Short notes on why things are built this way are in [`docs/decisions`](docs/deci
 
 ## Tech stack
 
-Java 21, Javalin, Jackson, JNA, Maven, jpackage · Android (Java, API 19), OkHttp · PowerShell (icon generation)
+Java 21, Javalin, Jackson, JNA, Maven, jpackage · Android (Java, API 19), OkHttp · PowerShell (icon generation, Windows media session)

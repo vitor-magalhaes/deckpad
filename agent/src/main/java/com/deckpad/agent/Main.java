@@ -10,10 +10,22 @@ import io.javalin.websocket.WsContext;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class Main {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Set<WsContext> CLIENTS = ConcurrentHashMap.newKeySet();
+
+    // One thread sends everything, so two messages never write to a connection at the same time.
+    private static final ExecutorService SENDER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ws-sender");
+        t.setDaemon(true);
+        return t;
+    });
 
     public static void main(String[] args) throws Exception {
         Path dataDir = AppDir.dir();
@@ -29,9 +41,12 @@ public class Main {
         Pairing pairing = new Pairing(dataDir.resolve("token.txt"));
         System.out.println("Pairing code: " + pairing.token());
 
+        NowPlaying nowPlaying = new NowPlaying(dataDir, Main::broadcast);
+        Runtime.getRuntime().addShutdownHook(new Thread(nowPlaying::shutdown));
+
         Javalin app = Javalin.create();
 
-        // Icons are served only to clients that know the pairing code.
+        // Icons and the current cover are served only to clients that know the pairing code.
         app.get("/icons/{name}", ctx -> {
             if (!pairing.matches(ctx.queryParam("token"))) {
                 ctx.status(401);
@@ -48,6 +63,21 @@ public class Main {
             ctx.result(Files.readAllBytes(file));
         });
 
+        app.get("/cover", ctx -> {
+            if (!pairing.matches(ctx.queryParam("token"))) {
+                ctx.status(401);
+                return;
+            }
+            byte[] cover = nowPlaying.cover();
+            if (cover == null) {
+                ctx.status(404);
+                return;
+            }
+            ctx.contentType("image/jpeg");
+            ctx.header("Cache-Control", "no-store");
+            ctx.result(cover);
+        });
+
         app.ws("/ws", ws -> {
             ws.onConnect(ctx -> {
                 if (!pairing.matches(ctx.queryParam("token"))) {
@@ -56,9 +86,17 @@ public class Main {
                     return;
                 }
                 System.out.println("Client connected");
-                ctx.send(buttonsMessage(config.buttons(), iconsDir));
+                send(ctx, buttonsMessage(config.buttons(), iconsDir));
+                CLIENTS.add(ctx);
+                nowPlaying.clientConnected();
+                send(ctx, nowPlaying.message());
             });
-            ws.onClose(ctx -> System.out.println("Client disconnected"));
+            ws.onClose(ctx -> {
+                System.out.println("Client disconnected");
+                if (CLIENTS.remove(ctx)) {
+                    nowPlaying.clientDisconnected();
+                }
+            });
             ws.onMessage(ctx -> {
                 if (!pairing.matches(ctx.queryParam("token"))) {
                     return;
@@ -69,7 +107,7 @@ public class Main {
                         handlePress(config, msg.path("id").asText(), ctx);
                     }
                 } catch (Exception e) {
-                    ctx.send(result("error", null));
+                    send(ctx, result("error", null));
                 }
             });
         });
@@ -79,9 +117,26 @@ public class Main {
         System.out.println("DeckPad agent running on ws://0.0.0.0:8080/ws");
 
         Tray.init(pairing.token(), 8080, () -> {
+            nowPlaying.shutdown();
             app.stop();
             System.exit(0);
         });
+    }
+
+    private static void send(WsContext ctx, String text) {
+        SENDER.execute(() -> {
+            try {
+                ctx.send(text);
+            } catch (Exception e) {
+                // The client is gone.
+            }
+        });
+    }
+
+    private static void broadcast(String text) {
+        for (WsContext client : CLIENTS) {
+            send(client, text);
+        }
     }
 
     private static void handlePress(ButtonConfig config, String id, WsContext ctx) {
@@ -96,7 +151,7 @@ public class Main {
                 default -> false;
             };
         }
-        ctx.send(result(ok ? "ok" : "error", id));
+        send(ctx, result(ok ? "ok" : "error", id));
     }
 
     // The tablet never receives the target of a button, only what it needs to draw it.
