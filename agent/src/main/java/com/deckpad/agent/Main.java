@@ -69,6 +69,7 @@ public class Main {
             ButtonConfig.Button b = button.get();
             ok = switch (String.valueOf(b.action())) {
                 case "open" -> ActionExecutor.open(b.target());
+                case "launch" -> ActionExecutor.launch(b.target());
                 case "media" -> MediaKeys.press(b.target());
                 default -> false;
             };
