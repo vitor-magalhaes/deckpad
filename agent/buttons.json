@@ -8,5 +8,9 @@
   {"id": "next", "label": "Next", "action": "media", "target": "next"},
   {"id": "vol-down", "label": "Vol -", "action": "media", "target": "volume_down"},
   {"id": "vol-up", "label": "Vol +", "action": "media", "target": "volume_up"},
-  {"id": "mute", "label": "Mute", "action": "media", "target": "mute"}
+  {"id": "mute", "label": "Mute", "action": "media", "target": "mute"},
+
+  {"id": "discord-mute", "label": "Discord mute", "action": "keys", "target": "f13"},
+  {"id": "screenshot", "label": "Screenshot", "action": "keys", "target": "win+printscreen"},
+  {"id": "sleep", "label": "Sleep", "action": "system", "target": "sleep"}
 ]

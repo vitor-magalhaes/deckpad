@@ -14,10 +14,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public class Main {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int PORT = Integer.getInteger("deckpad.port", 8080);
+    private static final long STATS_SECONDS = 2;
     private static final Set<WsContext> CLIENTS = ConcurrentHashMap.newKeySet();
 
     // One thread sends everything, so two messages never write to a connection at the same time.
@@ -31,12 +34,9 @@ public class Main {
         Path dataDir = AppDir.dir();
         System.out.println("Data folder: " + dataDir);
         Path configPath = args.length > 0 ? Path.of(args[0]) : dataDir.resolve("buttons.json");
-        ButtonConfig config = ButtonConfig.load(configPath);
-        System.out.println("Loaded " + config.buttons().size() + " buttons from "
-                + configPath.toAbsolutePath());
-
         Path iconsDir = dataDir.resolve("icons").toAbsolutePath().normalize();
         Files.createDirectories(iconsDir);
+        ConfigStore config = new ConfigStore(configPath, iconsDir);
 
         Pairing pairing = new Pairing(dataDir.resolve("token.txt"));
         System.out.println("Pairing code: " + pairing.token());
@@ -86,7 +86,10 @@ public class Main {
                     return;
                 }
                 System.out.println("Client connected");
-                send(ctx, buttonsMessage(config.buttons(), iconsDir));
+                send(ctx, buttonsMessage(config.current().buttons(), iconsDir));
+                if (config.error() != null) {
+                    send(ctx, noticeMessage(config.error()));
+                }
                 CLIENTS.add(ctx);
                 nowPlaying.clientConnected();
                 send(ctx, nowPlaying.message());
@@ -104,7 +107,7 @@ public class Main {
                 try {
                     JsonNode msg = MAPPER.readTree(ctx.message());
                     if ("press".equals(msg.path("type").asText())) {
-                        handlePress(config, msg.path("id").asText(), ctx);
+                        handlePress(config.current(), msg.path("id").asText(), ctx);
                     }
                 } catch (Exception e) {
                     send(ctx, result("error", null));
@@ -113,14 +116,43 @@ public class Main {
         });
 
         // Listens on the local network so the tablet can connect over Wi-Fi.
-        app.start("0.0.0.0", 8080);
-        System.out.println("DeckPad agent running on ws://0.0.0.0:8080/ws");
+        app.start("0.0.0.0", PORT);
+        System.out.println("DeckPad agent running on ws://0.0.0.0:" + PORT + "/ws");
 
-        Tray.init(pairing.token(), 8080, () -> {
+        new Discovery(pairing.token(), PORT).start();
+        config.watch(store -> {
+            if (store.error() != null) {
+                broadcast(noticeMessage(store.error()));
+            } else {
+                broadcast(buttonsMessage(store.current().buttons(), iconsDir));
+            }
+        });
+        startStats();
+
+        Tray.init(pairing.token(), PORT, () -> {
             nowPlaying.shutdown();
             app.stop();
             System.exit(0);
         });
+    }
+
+    // Nothing is measured while no tablet is connected.
+    private static void startStats() {
+        PcStats stats = new PcStats();
+        Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "pc-stats");
+            t.setDaemon(true);
+            return t;
+        }).scheduleWithFixedDelay(() -> {
+            if (CLIENTS.isEmpty()) {
+                return;
+            }
+            try {
+                broadcast(stats.message());
+            } catch (RuntimeException e) {
+                System.out.println("PC stats not read: " + e.getMessage());
+            }
+        }, STATS_SECONDS, STATS_SECONDS, TimeUnit.SECONDS);
     }
 
     private static void send(WsContext ctx, String text) {
@@ -148,6 +180,8 @@ public class Main {
                 case "open" -> ActionExecutor.open(b.target());
                 case "launch" -> ActionExecutor.launch(b.target());
                 case "media" -> MediaKeys.press(b.target());
+                case "keys" -> KeyCombo.press(b.target());
+                case "system" -> SystemActions.run(b.target());
                 default -> false;
             };
         }
@@ -165,11 +199,21 @@ public class Main {
             node.put("label", b.label());
             node.put("action", b.action());
             String iconName = b.id() + ".png";
-            if (Files.isRegularFile(iconsDir.resolve(iconName))) {
+            Path icon = iconsDir.resolve(iconName);
+            if (Files.isRegularFile(icon)) {
                 node.put("icon", iconName);
+                // Lets the tablet notice that an icon was replaced.
+                node.put("iconVersion", icon.toFile().lastModified());
+            }
+            if (SystemActions.needsConfirmation(b)) {
+                node.put("confirm", true);
             }
         }
         return msg.toString();
+    }
+
+    private static String noticeMessage(String text) {
+        return MAPPER.createObjectNode().put("type", "notice").put("text", text).toString();
     }
 
     private static String result(String status, String id) {

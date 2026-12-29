@@ -11,5 +11,5 @@ Icons are plain PNG files in `%APPDATA%\DeckPad\icons`, served over HTTP by the 
 ## Consequences
 - A client can only trigger actions that the user configured on the PC.
 - Adding or changing a button needs no change to the tablet app.
-- The agent must be restarted to reload `buttons.json`.
+- The agent reloads `buttons.json` when it changes and sends the new buttons to the tablet.
 - Anyone with the pairing code can read the icon images, which is acceptable because they contain nothing sensitive.

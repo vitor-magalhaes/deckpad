@@ -56,6 +56,8 @@ public class MainActivity extends Activity {
 
     private static final long RECONNECT_DELAY_MS = 3000;
     private static final long NOTICE_MS = 3000;
+    private static final int DEFAULT_PORT = 8080;
+    private static final int QUICK_PER_ROW = 4;
     private static final int CLOSE_UNAUTHORIZED = 4001;
     private static final int RAIL_DP = 88;
     private static final int PAGE_PADDING_DP = 32;
@@ -69,10 +71,13 @@ public class MainActivity extends Activity {
 
     private final OkHttpClient client = new OkHttpClient.Builder()
             .pingInterval(15, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
             .build();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<String, Icon> iconCache = new HashMap<String, Icon>();
     private final Map<String, String> labels = new HashMap<String, String>();
+    private final Map<String, Glyph> quickGlyphs = new HashMap<String, Glyph>();
+    private final Discovery discovery = new Discovery();
 
     private final Runnable reconnectTask = new Runnable() {
         @Override
@@ -95,6 +100,7 @@ public class MainActivity extends Activity {
     private WebSocket socket;
     private boolean connected = false;
     private boolean retrying = false;
+    private boolean searching = false;
     private boolean destroyed = false;
     private String pendingMessage;
 
@@ -115,6 +121,15 @@ public class MainActivity extends Activity {
     private LinearLayout transportRow;
     private LinearLayout volumeRow;
     private LinearLayout appsGrid;
+    private LinearLayout quickRows;
+
+    // PC stats
+    private LinearLayout statsRow;
+    private GaugeView cpuGauge;
+    private GaugeView cpuTempGauge;
+    private GaugeView ramGauge;
+    private GaugeView gpuGauge;
+    private GaugeView gpuTempGauge;
 
     // Now playing card
     private ImageView coverView;
@@ -194,7 +209,7 @@ public class MainActivity extends Activity {
         handler.post(progressTick);
 
         connect();
-        if (agentUrl() == null) {
+        if (token().isEmpty()) {
             showSettings();
         }
     }
@@ -386,20 +401,75 @@ public class MainActivity extends Activity {
 
         TextClock clock = makeClock("HH:mm", small ? 72 : 150, Style.THIN, Style.TEXT);
         TextClock date = makeClock("EEEE, d MMMM", small ? 18 : 28, Style.LIGHT, Style.TEXT_DIM);
-        home.addView(clock, new LinearLayout.LayoutParams(WRAP, WRAP));
+        LinearLayout time = new LinearLayout(this);
+        time.setOrientation(LinearLayout.VERTICAL);
+        time.addView(clock, new LinearLayout.LayoutParams(WRAP, WRAP));
         LinearLayout.LayoutParams dateParams = new LinearLayout.LayoutParams(WRAP, WRAP);
         dateParams.leftMargin = dp(6);
-        home.addView(date, dateParams);
+        time.addView(date, dateParams);
+
+        // PC stats next to the clock, or below it in portrait.
+        boolean portrait = screenHeightDp > screenWidthDp;
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(portrait ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        header.setGravity(portrait ? Gravity.LEFT : Gravity.CENTER_VERTICAL);
+        header.addView(time, portrait
+                ? new LinearLayout.LayoutParams(MATCH, WRAP)
+                : new LinearLayout.LayoutParams(0, WRAP, 1f));
+        LinearLayout.LayoutParams statsParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        statsParams.topMargin = portrait ? dp(28) : 0;
+        header.addView(buildStats(small), statsParams);
+        home.addView(header, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(MATCH, WRAP);
-        cardParams.topMargin = dp(small ? 20 : 48);
+        cardParams.topMargin = dp(small ? 20 : 36);
         home.addView(buildNowPlayingCard(small), cardParams);
+
+        quickRows = new LinearLayout(this);
+        quickRows.setOrientation(LinearLayout.VERTICAL);
+        home.addView(quickRows, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(home, new FrameLayout.LayoutParams(MATCH, WRAP));
         return scroll;
+    }
+
+    private View buildStats(boolean small) {
+        statsRow = new LinearLayout(this);
+        statsRow.setVisibility(View.GONE);
+        cpuGauge = addGauge("CPU", "%", small);
+        cpuTempGauge = addGauge("CPU temp", "\u00B0", small);
+        ramGauge = addGauge("RAM", "%", small);
+        gpuGauge = addGauge("GPU", "%", small);
+        gpuTempGauge = addGauge("GPU temp", "\u00B0", small);
+        return statsRow;
+    }
+
+    private GaugeView addGauge(String label, String unit, boolean small) {
+        GaugeView gauge = new GaugeView(this, label, unit);
+        boolean portrait = screenHeightDp > screenWidthDp;
+        int size = dp(small ? 64 : portrait ? 100 : 112);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(size, Math.round(size * 1.24f));
+        params.leftMargin = statsRow.getChildCount() == 0 ? 0 : dp(small ? 12 : portrait ? 16 : 24);
+        statsRow.addView(gauge, params);
+        return gauge;
+    }
+
+    private void updateStats(JSONObject msg) {
+        updateGauge(cpuGauge, msg, "cpu");
+        updateGauge(cpuTempGauge, msg, "cpuTemp");
+        updateGauge(ramGauge, msg, "ram");
+        updateGauge(gpuGauge, msg, "gpu");
+        updateGauge(gpuTempGauge, msg, "gpuTemp");
+        statsRow.setVisibility(View.VISIBLE);
+    }
+
+    // The agent leaves out what it cannot read, for example on other graphics cards.
+    private void updateGauge(GaugeView gauge, JSONObject msg, String name) {
+        gauge.setVisibility(msg.has(name) ? View.VISIBLE : View.GONE);
+        gauge.setValue(msg.optInt(name, 0));
     }
 
     private View buildAppsPage() {
@@ -513,6 +583,9 @@ public class MainActivity extends Activity {
         accentAnimator.addUpdateListener(a -> {
             accent = (Integer) a.getAnimatedValue();
             npProgress.setColor(accent);
+            for (int i = 0; i < statsRow.getChildCount(); i++) {
+                ((GaugeView) statsRow.getChildAt(i)).setAccent(accent);
+            }
             if (playBackground != null) playBackground.setColor(accent);
             styleRail();
         });
@@ -525,13 +598,14 @@ public class MainActivity extends Activity {
         return getSharedPreferences("deckpad", MODE_PRIVATE);
     }
 
-    private String agentUrl() {
+    private String token() {
+        return prefs().getString("token", "").trim();
+    }
+
+    // "ip:port", or empty while the PC was never found.
+    private String hostAndPort() {
         String host = prefs().getString("host", "").trim();
-        String token = prefs().getString("token", "").trim();
-        if (host.isEmpty() || token.isEmpty()) {
-            return null;
-        }
-        return "ws://" + host + ":8080/ws?token=" + token;
+        return host.isEmpty() || host.contains(":") ? host : host + ":" + DEFAULT_PORT;
     }
 
     private void showSettings() {
@@ -547,14 +621,16 @@ public class MainActivity extends Activity {
         title.setText("Connect to PC");
         form.addView(title);
         TextView help = makeText(15, Style.TEXT_DIM, Typeface.DEFAULT);
-        help.setText("The pairing code is in the DeckPad tray icon menu on your PC.");
+        help.setText("The pairing code is in the DeckPad tray icon menu on your PC. "
+                + "The PC is found automatically on your network.");
         help.setPadding(0, dp(8), 0, dp(12));
         form.addView(help);
 
-        final EditText host = addField(form, "PC IP address", "192.168.1.50", prefs().getString("host", ""));
-        host.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         final EditText token = addField(form, "Pairing code", "", prefs().getString("token", ""));
         token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        final EditText host = addField(form, "PC IP address (optional)", "Found automatically",
+                prefs().getString("host", ""));
+        host.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.RIGHT);
@@ -621,18 +697,22 @@ public class MainActivity extends Activity {
         }
         connected = false;
 
-        String url = agentUrl();
-        if (url == null) {
+        if (token().isEmpty()) {
             setConnectionState(Style.ERROR, "Not connected to a PC yet: open the settings");
             return;
         }
         if (!retrying) {
             setConnectionState(Style.WAITING, "Connecting...");
         }
+        if (hostAndPort().isEmpty()) {
+            socket = null;
+            searchPc();
+            return;
+        }
 
         Request request;
         try {
-            request = new Request.Builder().url(url).build();
+            request = new Request.Builder().url("ws://" + hostAndPort() + "/ws?token=" + token()).build();
         } catch (IllegalArgumentException e) {
             setConnectionState(Style.ERROR, "Invalid IP address: change it in the settings");
             return;
@@ -684,17 +764,53 @@ public class MainActivity extends Activity {
         });
     }
 
+    // The address of the PC can change, so it is looked up again whenever the connection fails.
+    private void searchPc() {
+        if (searching) return;
+        searching = true;
+        final String token = token();
+        new Thread(() -> {
+            final Discovery.Result result = discovery.search(token);
+            handler.post(() -> {
+                searching = false;
+                if (destroyed || connected) return;
+                if (!token.equals(token())) {
+                    connect(); // the settings changed meanwhile
+                    return;
+                }
+                if (result.host != null && !result.host.equals(hostAndPort())) {
+                    prefs().edit().putString("host", result.host).apply();
+                    connect();
+                    return;
+                }
+                retrying = true;
+                setConnectionState(Style.WAITING, result.otherPc != null
+                        ? "Found " + result.otherPc + ", but it uses another pairing code"
+                        : "PC not found, retrying...");
+                handler.removeCallbacks(reconnectTask);
+                handler.postDelayed(reconnectTask, RECONNECT_DELAY_MS);
+            });
+        }, "discovery").start();
+    }
+
     private void handleMessage(String text) {
         try {
             JSONObject msg = new JSONObject(text);
             String type = msg.optString("type");
             if ("buttons".equals(type)) {
+                hideNotice();
                 showButtons(msg.getJSONArray("buttons"));
             } else if ("nowplaying".equals(type)) {
                 updateNowPlaying(msg);
+            } else if ("stats".equals(type)) {
+                updateStats(msg);
+            } else if ("notice".equals(type)) {
+                showNotice(msg.optString("text"), false);
             } else if ("result".equals(type)) {
-                if (!"ok".equals(msg.optString("status"))) {
-                    String id = msg.optString("id");
+                String id = msg.optString("id");
+                if ("ok".equals(msg.optString("status"))) {
+                    flashQuickButton(id);
+                } else {
                     String label = labels.get(id);
                     showNotice("Action failed: " + (label != null ? label : id), true);
                 }
@@ -794,11 +910,13 @@ public class MainActivity extends Activity {
 
     // ---- Buttons ----
 
-    // Media buttons go to the Home page, everything else to the Apps page.
+    // Media buttons, shortcuts and system actions go to the Home page, everything else to the Apps page.
     private void showButtons(JSONArray buttons) throws JSONException {
         transportRow.removeAllViews();
         volumeRow.removeAllViews();
         appsGrid.removeAllViews();
+        quickRows.removeAllViews();
+        quickGlyphs.clear();
         labels.clear();
         playGlyph = null;
         playBackground = null;
@@ -807,8 +925,11 @@ public class MainActivity extends Activity {
         for (int i = 0; i < buttons.length(); i++) {
             JSONObject b = buttons.getJSONObject(i);
             labels.put(b.getString("id"), b.getString("label"));
-            if ("media".equals(b.optString("action"))) {
+            String action = b.optString("action");
+            if ("media".equals(action)) {
                 addMediaButton(b);
+            } else if ("keys".equals(action) || "system".equals(action)) {
+                addQuickButton(b);
             } else {
                 apps.add(b);
             }
@@ -851,6 +972,87 @@ public class MainActivity extends Activity {
         if (name.contains("vol") && name.contains("down")) return Glyph.Kind.VOLUME_DOWN;
         if (name.contains("vol") && name.contains("up")) return Glyph.Kind.VOLUME_UP;
         return null;
+    }
+
+    private static Glyph.Kind quickKind(String id) {
+        String name = id.toLowerCase(Locale.ROOT);
+        if (name.contains("mute") || name.contains("mic")) return Glyph.Kind.MICROPHONE_OFF;
+        if (name.contains("screen") || name.contains("capture")) return Glyph.Kind.CAMERA;
+        if (name.contains("sleep") || name.contains("suspend")) return Glyph.Kind.MOON;
+        if (name.contains("lock")) return Glyph.Kind.LOCK;
+        return Glyph.Kind.KEYBOARD;
+    }
+
+    // Wide button with a symbol and a label, below the now playing card.
+    private void addQuickButton(JSONObject b) throws JSONException {
+        final String id = b.getString("id");
+        final String text = b.getString("label");
+        final boolean confirm = b.optBoolean("confirm", false);
+
+        LinearLayout row = (LinearLayout) quickRows.getChildAt(quickRows.getChildCount() - 1);
+        if (row == null || row.getChildCount() == QUICK_PER_ROW) {
+            row = new LinearLayout(this);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(MATCH, dp(64));
+            rowParams.topMargin = dp(16);
+            quickRows.addView(row, rowParams);
+        }
+
+        final Glyph glyph = new Glyph(quickKind(id), Style.TEXT);
+        quickGlyphs.put(id, glyph);
+        ImageView symbol = new ImageView(this);
+        symbol.setScaleType(ImageView.ScaleType.FIT_XY);
+        symbol.setImageDrawable(glyph);
+
+        final TextView label = makeText(16, Style.TEXT, Typeface.DEFAULT);
+        label.setText(text);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+
+        LinearLayout button = new LinearLayout(this);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(16), 0, dp(16), 0);
+        GradientDrawable pressed = Style.rounded(Style.SURFACE_PRESSED, dp(24));
+        button.setBackground(Style.pressable(Style.panel(this, 24), pressed));
+        button.addView(symbol, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        labelParams.leftMargin = dp(12);
+        button.addView(label, labelParams);
+        Style.addPressEffect(button);
+
+        final Runnable disarm = () -> {
+            label.setText(text);
+            label.setTextColor(Style.TEXT);
+            glyph.setColor(Style.TEXT);
+            label.setTag(null);
+        };
+        button.setOnClickListener(v -> {
+            if (confirm && label.getTag() == null) {
+                label.setTag(Boolean.TRUE); // armed: the next tap runs the action
+                label.setText("Tap again");
+                label.setTextColor(Style.WAITING);
+                glyph.setColor(Style.WAITING);
+                handler.postDelayed(disarm, NOTICE_MS);
+                return;
+            }
+            if (confirm) {
+                handler.removeCallbacks(disarm);
+                disarm.run();
+                if (!connected) return; // never run it later by surprise, after reconnecting
+            }
+            send(pressMessage(id));
+        });
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, MATCH, 1f);
+        params.leftMargin = row.getChildCount() == 0 ? 0 : dp(16);
+        row.addView(button, params);
+    }
+
+    // Shortcuts have no visible effect on the tablet, so their symbol lights up when they worked.
+    private void flashQuickButton(String id) {
+        final Glyph glyph = quickGlyphs.get(id);
+        if (glyph == null) return;
+        glyph.setColor(accent);
+        handler.postDelayed(() -> glyph.setColor(Style.TEXT), 700);
     }
 
     private void addMediaButton(JSONObject b) throws JSONException {
@@ -916,7 +1118,7 @@ public class MainActivity extends Activity {
                     new LinearLayout.LayoutParams(dp(ICON_SIZE_DP), dp(ICON_SIZE_DP));
             imageParams.bottomMargin = dp(14);
             tile.addView(image, imageParams);
-            loadIcon(icon, image, tile);
+            loadIcon(icon, b.optLong("iconVersion"), image, tile);
         }
 
         TextView label = makeText(16, Style.TEXT, Typeface.DEFAULT);
@@ -929,8 +1131,9 @@ public class MainActivity extends Activity {
     }
 
     // Downloads an icon from the agent (once) and keeps it in memory.
-    private void loadIcon(final String name, final ImageView image, final View tile) {
-        Icon cached = iconCache.get(name);
+    private void loadIcon(String name, long version, final ImageView image, final View tile) {
+        final String cacheKey = name + ":" + version;
+        Icon cached = iconCache.get(cacheKey);
         if (cached != null) {
             showIcon(cached, image, tile);
             return;
@@ -939,7 +1142,7 @@ public class MainActivity extends Activity {
             final Icon icon = new Icon(Images.roundedSquare(bitmap, 0.2f),
                     Images.mainColor(bitmap, Style.NEUTRAL));
             handler.post(() -> {
-                iconCache.put(name, icon);
+                iconCache.put(cacheKey, icon);
                 showIcon(icon, image, tile);
             });
         });
@@ -952,12 +1155,10 @@ public class MainActivity extends Activity {
 
     // If the download fails nothing happens: the card and the tiles also work without images.
     private void fetchBitmap(String path, final BitmapHandler result) {
-        String host = prefs().getString("host", "").trim();
-        String token = prefs().getString("token", "").trim();
         Request request;
         try {
             request = new Request.Builder()
-                    .url("http://" + host + ":8080" + path + "token=" + token)
+                    .url("http://" + hostAndPort() + path + "token=" + token())
                     .build();
         } catch (IllegalArgumentException e) {
             return;
@@ -1003,9 +1204,11 @@ public class MainActivity extends Activity {
                     setConnectionState(Style.ERROR, "Wrong pairing code: change it in the settings");
                     return; // do not retry with a wrong code
                 }
-                retrying = true;
-                setConnectionState(Style.WAITING, "PC not found, retrying...");
-                handler.postDelayed(reconnectTask, RECONNECT_DELAY_MS);
+                statsRow.setVisibility(View.GONE);
+                if (!retrying) {
+                    setConnectionState(Style.WAITING, "Looking for the PC...");
+                }
+                searchPc();
             }
         });
     }

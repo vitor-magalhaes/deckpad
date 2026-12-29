@@ -6,13 +6,16 @@ import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
 /** Simple icons drawn on a 24x24 grid, sharp at any size (vector drawables need Android 5). */
 final class Glyph extends Drawable {
 
-    enum Kind { HOME, APPS, SETTINGS, PLAY, PAUSE, STOP, PREVIOUS, NEXT, VOLUME_DOWN, VOLUME_UP, MUTE, NOTE }
+    enum Kind { HOME, APPS, SETTINGS, PLAY, PAUSE, STOP, PREVIOUS, NEXT, VOLUME_DOWN, VOLUME_UP, MUTE, NOTE,
+        MICROPHONE_OFF, CAMERA, MOON, LOCK, KEYBOARD }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -120,6 +123,45 @@ final class Glyph extends Drawable {
                 segment(canvas, 18.7f, 15.5f, 18.7f, 5);
                 polygon(canvas, 9.2f, 6.6f, 18.7f, 4.6f, 18.7f, 6.6f, 9.2f, 8.6f);
                 break;
+            case MICROPHONE_OFF:
+                rect.set(9.6f * unit, 4 * unit, 14.4f * unit, 13.5f * unit);
+                canvas.drawRoundRect(rect, 2.4f * unit, 2.4f * unit, fill);
+                arc(canvas, 12, 11, 5.8f, 0, 180);
+                segment(canvas, 12, 16.8f, 12, 20);
+                // Clears a gap next to the slash so it stands out from the microphone.
+                line.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+                segment(canvas, 6.2f, 3.4f, 20.6f, 17.8f);
+                line.setXfermode(null);
+                segment(canvas, 4.8f, 4.8f, 19.2f, 19.2f);
+                break;
+            case CAMERA:
+                box(canvas, 4, 8, 20, 18.5f);
+                box(canvas, 9, 5.8f, 15, 8);
+                fill.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+                dot(canvas, 12, 13.2f, 3);
+                fill.setXfermode(null);
+                dot(canvas, 12, 13.2f, 1.2f);
+                break;
+            case MOON:
+                dot(canvas, 11.5f, 12.5f, 7);
+                fill.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+                dot(canvas, 15.5f, 9, 5.6f);
+                fill.setXfermode(null);
+                break;
+            case LOCK:
+                box(canvas, 6, 11, 18, 19.5f);
+                arc(canvas, 12, 9, 3.8f, 180, 180);
+                segment(canvas, 8.2f, 9, 8.2f, 11);
+                segment(canvas, 15.8f, 9, 15.8f, 11);
+                break;
+            case KEYBOARD:
+                rect.set(3.5f * unit, 6.5f * unit, 20.5f * unit, 17.5f * unit);
+                canvas.drawRoundRect(rect, 2 * unit, 2 * unit, line);
+                segment(canvas, 7.5f, 10.5f, 7.6f, 10.5f);
+                segment(canvas, 12, 10.5f, 12.1f, 10.5f);
+                segment(canvas, 16.5f, 10.5f, 16.6f, 10.5f);
+                segment(canvas, 8.5f, 14, 15.5f, 14);
+                break;
         }
     }
 
@@ -128,8 +170,12 @@ final class Glyph extends Drawable {
     }
 
     private void drawWave(Canvas canvas, float radius) {
-        rect.set((12 - radius) * unit, (12 - radius) * unit, (12 + radius) * unit, (12 + radius) * unit);
-        canvas.drawArc(rect, -42, 84, false, line);
+        arc(canvas, 12, 12, radius, -42, 84);
+    }
+
+    private void arc(Canvas canvas, float x, float y, float radius, float start, float sweep) {
+        rect.set((x - radius) * unit, (y - radius) * unit, (x + radius) * unit, (y + radius) * unit);
+        canvas.drawArc(rect, start, sweep, false, line);
     }
 
     private void box(Canvas canvas, float left, float top, float right, float bottom) {
