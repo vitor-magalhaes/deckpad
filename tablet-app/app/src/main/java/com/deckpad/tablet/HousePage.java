@@ -1,0 +1,392 @@
+package com.deckpad.tablet;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** Energy meters of the house and a card for each blind. */
+final class HousePage extends ScrollView {
+
+    interface Sender {
+        void send(JSONObject message);
+    }
+
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private static final int PADDING_DP = 24;
+    private static final int MARGIN_DP = 8;
+    private static final int CARD_MIN_WIDTH_DP = 250;
+    private static final int CARD_HEIGHT_DP = 214;
+    private static final int MAX_NAME = 30; // same limit as the agent
+    private static final int[] POSITIONS = {25, 50, 75};
+
+    private final Sender sender;
+    private final int columns;
+    private final LinearLayout meterRow;
+    private final Map<String, Meter> meters = new LinkedHashMap<String, Meter>();
+    private final LinearLayout grid;
+    private final Map<String, Card> cards = new LinkedHashMap<String, Card>();
+
+    private static final class Meter {
+        TextView name;
+        TextView value;
+        TextView text;
+    }
+
+    private static final class Card {
+        TextView name;
+        TextView state;
+        View controls;
+        View positions;
+        Glyph up;
+        Glyph down;
+    }
+
+    HousePage(Context context, int widthDp, Sender sender) {
+        super(context);
+        this.sender = sender;
+        columns = Math.max(1, (widthDp - 2 * PADDING_DP + 2 * MARGIN_DP) / (CARD_MIN_WIDTH_DP + 2 * MARGIN_DP));
+        setVerticalScrollBarEnabled(false);
+        setFillViewport(true);
+
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        content.setPadding(dp(PADDING_DP), dp(PADDING_DP), dp(PADDING_DP), dp(PADDING_DP));
+
+        meterRow = new LinearLayout(context);
+        content.addView(meterRow, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        grid = new LinearLayout(context);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        content.addView(grid, new LinearLayout.LayoutParams(MATCH, WRAP));
+        addView(content, new FrameLayout.LayoutParams(MATCH, WRAP));
+    }
+
+    /** Returns false when there is nothing to show. */
+    boolean update(JSONObject msg) throws JSONException {
+        JSONArray energy = msg.getJSONArray("energy");
+        List<String> meterIds = idsOf(energy);
+        if (!meterIds.equals(new ArrayList<String>(meters.keySet()))) {
+            buildMeters(meterIds);
+        }
+        for (int i = 0; i < energy.length(); i++) {
+            showMeter(meters.get(meterIds.get(i)), energy.getJSONObject(i));
+        }
+
+        JSONArray covers = msg.getJSONArray("covers");
+        List<String> ids = idsOf(covers);
+        // Cards are kept between updates, so a finger on a button is not interrupted.
+        if (!ids.equals(new ArrayList<String>(cards.keySet()))) {
+            buildCards(ids);
+        }
+        for (int i = 0; i < covers.length(); i++) {
+            showCover(cards.get(ids.get(i)), covers.getJSONObject(i));
+        }
+        return !meterIds.isEmpty() || !ids.isEmpty();
+    }
+
+    private static List<String> idsOf(JSONArray devices) throws JSONException {
+        List<String> ids = new ArrayList<String>();
+        for (int i = 0; i < devices.length(); i++) {
+            ids.add(devices.getJSONObject(i).getString("id"));
+        }
+        return ids;
+    }
+
+    /** The values on screen are old once the PC is gone. */
+    void setOffline() {
+        for (Meter meter : meters.values()) {
+            showMeter(meter, null);
+        }
+        for (Card card : cards.values()) {
+            showCover(card, null);
+        }
+    }
+
+    String nameOf(String id) {
+        Card card = cards.get(id);
+        Meter meter = meters.get(id);
+        return card != null ? card.name.getText().toString() : meter != null ? meter.name.getText().toString() : null;
+    }
+
+    private void buildMeters(List<String> ids) {
+        meterRow.removeAllViews();
+        meters.clear();
+        for (final String id : ids) {
+            final Meter meter = new Meter();
+            meters.put(id, meter);
+            meter.name = text(16, Style.TEXT_DIM, Typeface.DEFAULT_BOLD);
+            meter.name.setSingleLine(true);
+            meter.name.setEllipsize(TextUtils.TruncateAt.END);
+            meter.value = text(44, Style.TEXT, Style.LIGHT);
+            meter.value.setSingleLine(true);
+            meter.text = text(15, Style.TEXT_DIM, Typeface.DEFAULT);
+
+            LinearLayout view = new LinearLayout(getContext());
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setPadding(dp(24), dp(20), dp(24), dp(20));
+            view.setBackground(Style.panel(getContext(), 28));
+            view.setOnLongClickListener(v -> {
+                showRename(id, meter.name.getText().toString());
+                return true;
+            });
+            view.addView(meter.name, new LinearLayout.LayoutParams(MATCH, WRAP));
+            LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+            valueParams.setMargins(0, dp(10), 0, dp(8));
+            view.addView(meter.value, valueParams);
+            view.addView(meter.text, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, WRAP, 1f);
+            params.setMargins(dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP));
+            meterRow.addView(view, params);
+        }
+    }
+
+    private void showMeter(Meter meter, JSONObject energy) {
+        if (energy != null) {
+            meter.name.setText(energy.optString("name"));
+        }
+        if (energy == null || !energy.has("power")) {
+            meter.value.setText("--");
+            meter.value.setTextColor(Style.TEXT_DIM);
+            meter.text.setText("Not available");
+            return;
+        }
+        int watts = energy.optInt("power");
+        meter.value.setText(formatPower(watts));
+        meter.value.setTextColor(watts < 0 ? Style.OK : Style.TEXT);
+        meter.text.setText(watts < 0 ? "Producing" : watts > 0 ? "Consuming" : "In balance");
+    }
+
+    static String formatPower(int watts) {
+        return Math.abs(watts) < 1000 ? watts + " W" : String.format(Locale.ROOT, "%.2f kW", watts / 1000f);
+    }
+
+    private void showCover(Card card, JSONObject cover) {
+        boolean online = cover != null && cover.has("state");
+        String state = online ? cover.optString("state") : "";
+        if (cover != null) {
+            card.name.setText(cover.optString("name"));
+        }
+        card.state.setText(online ? describe(state, cover.optInt("position", -1)) : "Not available");
+        card.up.setColor("opening".equals(state) ? Style.WAITING : Style.TEXT);
+        card.down.setColor("closing".equals(state) ? Style.WAITING : Style.TEXT);
+        card.controls.setAlpha(online ? 1f : 0.35f);
+        card.positions.setVisibility(online && cover.optBoolean("calibrated") ? VISIBLE : GONE);
+    }
+
+    static String describe(String state, int position) {
+        if ("opening".equals(state)) return "Opening...";
+        if ("closing".equals(state)) return "Closing...";
+        if ("calibrating".equals(state)) return "Calibrating...";
+        if (position > 0 && position < 100) return position + "% open";
+        if (position == 100 || "open".equals(state)) return "Open";
+        if (position == 0 || "closed".equals(state)) return "Closed";
+        return "Stopped";
+    }
+
+    private void buildCards(List<String> ids) {
+        grid.removeAllViews();
+        cards.clear();
+        LinearLayout row = null;
+        int cells = (ids.size() + columns - 1) / columns * columns;
+        for (int i = 0; i < cells; i++) {
+            if (i % columns == 0) {
+                row = new LinearLayout(getContext());
+                grid.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+            }
+            // Empty views fill the last row so every card keeps the same size.
+            View view = i < ids.size() ? buildCard(ids.get(i)) : new View(getContext());
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(CARD_HEIGHT_DP), 1f);
+            params.setMargins(dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP));
+            row.addView(view, params);
+        }
+    }
+
+    private View buildCard(final String id) {
+        final Card card = new Card();
+        cards.put(id, card);
+
+        LinearLayout view = new LinearLayout(getContext());
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(16), dp(12), dp(16), dp(12));
+        view.setBackground(Style.panel(getContext(), 28));
+        view.setOnLongClickListener(v -> {
+            showRename(id, card.name.getText().toString());
+            return true;
+        });
+
+        card.name = text(19, Style.TEXT, Typeface.DEFAULT_BOLD);
+        card.name.setGravity(Gravity.CENTER);
+        card.name.setSingleLine(true);
+        card.name.setEllipsize(TextUtils.TruncateAt.END);
+        view.addView(card.name, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        card.state = text(15, Style.TEXT_DIM, Typeface.DEFAULT);
+        LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        stateParams.topMargin = dp(6);
+        view.addView(card.state, stateParams);
+
+        card.up = new Glyph(Glyph.Kind.UP, Style.TEXT);
+        card.down = new Glyph(Glyph.Kind.DOWN, Style.TEXT);
+        LinearLayout controls = new LinearLayout(getContext());
+        addControl(controls, card.up, "Open", id, "open");
+        addControl(controls, new Glyph(Glyph.Kind.STOP, Style.TEXT), "Stop", id, "stop");
+        addControl(controls, card.down, "Close", id, "close");
+        card.controls = controls;
+        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        controlsParams.topMargin = dp(14);
+        view.addView(controls, controlsParams);
+
+        LinearLayout positions = new LinearLayout(getContext());
+        for (final int position : POSITIONS) {
+            TextView button = text(15, Style.TEXT_DIM, Typeface.DEFAULT_BOLD);
+            button.setText(position + "%");
+            button.setGravity(Gravity.CENTER);
+            button.setBackground(Style.ghost(getContext(), 20));
+            Style.addPressEffect(button);
+            button.setOnClickListener(v -> sendCommand(id, "position", position));
+            positions.addView(button, new LinearLayout.LayoutParams(dp(72), dp(44)));
+        }
+        card.positions = positions;
+        LinearLayout.LayoutParams positionsParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        positionsParams.topMargin = dp(6);
+        view.addView(positions, positionsParams);
+        return view;
+    }
+
+    private void addControl(LinearLayout row, Glyph glyph, String description, String id, String command) {
+        ImageView button = new ImageView(getContext());
+        button.setScaleType(ImageView.ScaleType.FIT_XY);
+        button.setPadding(dp(17), dp(15), dp(17), dp(15));
+        button.setImageDrawable(glyph);
+        button.setContentDescription(description);
+        GradientDrawable pressed = Style.rounded(Style.SURFACE_PRESSED, dp(22));
+        button.setBackground(Style.pressable(Style.panel(getContext(), 22), pressed));
+        Style.addPressEffect(button);
+        button.setOnClickListener(v -> sendCommand(id, command, -1));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(64), dp(60));
+        params.leftMargin = row.getChildCount() == 0 ? 0 : dp(10);
+        row.addView(button, params);
+    }
+
+    private void sendCommand(String id, String command, int position) {
+        try {
+            JSONObject message = new JSONObject().put("type", "blind").put("id", id).put("command", command);
+            if (position >= 0) {
+                message.put("position", position);
+            }
+            sender.send(message);
+        } catch (JSONException e) {
+            // Cannot happen with plain text and numbers.
+        }
+    }
+
+    // Shellys often have no name of their own, so a long press on a card gives it one.
+    private void showRename(final String id, String current) {
+        final Dialog dialog = new Dialog(getContext());
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout form = new LinearLayout(getContext());
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(28), dp(28), dp(28), dp(24));
+        form.setBackground(Style.rounded(Style.DIALOG, dp(28)));
+        TextView title = text(24, Style.TEXT, Typeface.DEFAULT_BOLD);
+        title.setText("Name");
+        form.addView(title);
+
+        final EditText field = new EditText(getContext());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MAX_NAME)});
+        field.setTextSize(18);
+        field.setTextColor(Style.TEXT);
+        field.setBackground(Style.panel(getContext(), 16));
+        field.setPadding(dp(16), dp(14), dp(16), dp(14));
+        field.setText(current);
+        field.selectAll();
+        LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        fieldParams.topMargin = dp(20);
+        form.addView(field, fieldParams);
+
+        LinearLayout actions = new LinearLayout(getContext());
+        actions.setGravity(Gravity.RIGHT);
+        TextView cancel = dialogButton("Cancel", Style.TEXT_DIM, Color.TRANSPARENT);
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        TextView save = dialogButton("Save", Style.ON_ACCENT, Style.ACCENT);
+        save.setOnClickListener(v -> {
+            String name = field.getText().toString().trim();
+            if (name.isEmpty()) return;
+            try {
+                sender.send(new JSONObject().put("type", "rename").put("id", id).put("name", name));
+            } catch (JSONException e) {
+                // Cannot happen with plain text.
+            }
+            dialog.dismiss();
+        });
+        actions.addView(cancel, new LinearLayout.LayoutParams(WRAP, dp(48)));
+        actions.addView(save, new LinearLayout.LayoutParams(WRAP, dp(48)));
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        actionsParams.topMargin = dp(24);
+        form.addView(actions, actionsParams);
+
+        dialog.setContentView(form);
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setLayout(dp(440), WRAP);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        dialog.show();
+    }
+
+    private TextView dialogButton(String label, int color, int background) {
+        TextView button = text(16, color, Typeface.DEFAULT_BOLD);
+        button.setText(label);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(24), 0, dp(24), 0);
+        button.setBackground(Style.rounded(background, dp(24)));
+        Style.addPressEffect(button);
+        return button;
+    }
+
+    private TextView text(float size, int color, Typeface typeface) {
+        TextView view = new TextView(getContext());
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setTypeface(typeface);
+        view.setIncludeFontPadding(false);
+        return view;
+    }
+
+    private int dp(float value) {
+        return Style.dp(getContext(), value);
+    }
+}

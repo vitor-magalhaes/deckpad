@@ -1,66 +1,71 @@
 # DeckPad
 
-Turn an old Android tablet into a customizable Stream Deck for your PC.
+**An old Android tablet as the control panel for your PC and your home.**
 
-A lightweight Java agent runs in the Windows system tray and executes actions
-(open apps and games, media keys, keyboard shortcuts). A native Android app shows a home page with a
-clock, a now playing card and media controls, plus an apps page with icons, and
-sends button presses to the agent over the local network.
+DeckPad started as a do-it-yourself Stream Deck: a grid of buttons to open apps on a PC. It has grown into a
+desk panel that also shows what is playing and how the PC is doing, opens and closes the blinds, and shows
+the energy balance of the house. It runs on a tablet from 2013, on the local network, with no accounts and
+no cloud.
 
-![DeckPad on a tablet](docs/images/tablet.jpg)
+![Home page with clock, PC stats and now playing](docs/images/home.png)
 
-## Features
+![House page with energy meters and blinds](docs/images/house.png)
 
-- Home page with a large clock, the date, a now playing card and media controls
-- Now playing: title, artist, cover art and progress bar of whatever plays on the PC (Spotify, browser, ...)
-- Full screen dark interface whose background and accent colour follow the cover art
-- Apps page: a grid of tiles with icons, defined in a JSON file on the PC
-- Open apps, games and websites (`spotify:`, `steam://rungameid/...`, `https://...`)
-- Launch any Start Menu shortcut, `.exe` or Steam game shortcut
-- Media controls: play/pause, next, previous, volume, mute
-- Quick actions: any keyboard shortcut (Discord mute, screenshot, ...), sleep and lock
-- PC stats: processor, memory and graphics card load, and graphics card temperature (AMD).
-  The processor temperature appears while MSI Afterburner is open
-- Finds the PC on the network by itself, even when its IP address changes
-- Changes to the buttons and icons appear on the tablet as soon as they are saved
-- Icons generated from Windows shortcuts and site favicons, or your own PNGs
-- Pairing code so only your tablet can trigger actions
-- System tray icon, runs as a standalone `.exe` (bundled Java runtime)
-- The tablet reconnects automatically and keeps the screen on
+## What it does
 
-## Architecture
+### PC
+
+- **Apps:** a grid of tiles with icons that opens apps, games, Steam shortcuts and websites
+- **Media:** what is playing (title, artist, cover art, progress), with playback and volume controls
+- **Shortcuts:** any keyboard shortcut, such as Discord mute or a screenshot, plus sleep and lock
+- **Stats:** processor, memory and graphics card load. Graphics card values need an AMD card, and the processor
+  temperature appears while MSI Afterburner is open
+
+### Home
+
+- **Blinds:** open, stop, close or set a position on Shelly 2PM devices
+- **Energy:** live power from Shelly EM meters, including when the house produces more than it uses
+- Devices are found automatically and controlled directly over the local network
+
+### Everywhere
+
+- Full screen dark interface whose colours follow the cover art, in landscape and portrait
+- The tablet finds the PC by itself and reconnects automatically
+- Changes to buttons and icons appear as soon as they are saved
+- A pairing code, so only your tablet can trigger actions
+
+## How it works
+
+A Java agent runs in the Windows system tray. A native Android app draws the pages and talks only to the agent,
+which runs the actions on the PC and talks to the devices of the house.
 
 ```mermaid
-flowchart TB
+flowchart LR
   subgraph Tablet["Android tablet (Java, API 19+)"]
-    UI[Home and Apps pages] --> WS[WebSocket client]
-    UI --> IMG[Icon and cover loader]
+    UI["Home, Apps and House pages"]
   end
-  WS <-->|"Wi-Fi, pairing code"| SRV
-  FIND[PC finder] <-->|"UDP broadcast"| DISC
-  IMG -->|"HTTP GET /icons, /cover"| HTTP
   subgraph PC["PC agent (Java 21, Windows)"]
-    SRV[WebSocket server] --> EXE[Action executor]
-    DISC[Discovery]
-    STATS[PC stats] --> SRV
-    HTTP[HTTP routes] --- ICONS[(icons folder)]
-    CFG[(buttons.json)] --> SRV
-    EXE --> MEDIA[Media keys and shortcuts via JNA]
-    NP[Now playing helper] --> SRV
-    NP --> HTTP
+    SRV["WebSocket and HTTP server"]
+    SRV --> ACT["Actions and shortcuts"]
+    SRV --> INFO["Now playing and PC stats"]
+    SRV --> HOUSE["House"]
   end
-  EXE --> APPS[Spotify, Steam, Discord, ...]
-  PS["PowerShell script"] -->|"JSON lines"| NP
-  WIN["Windows media session"] --> PS
+  UI <-->|"Wi-Fi, pairing code"| SRV
+  ACT --> APPS["Apps, games, Windows"]
+  HOUSE <-->|"local HTTP"| SHELLY["Shelly blinds and energy meters"]
 ```
 
-The tablet only receives what it needs to draw each button: id, label, kind of
-action and icon name. What a button actually does lives in `buttons.json` on the
-PC, so a client can never ask the agent to run something that was not configured.
+- The tablet never sends commands, only the id of a button or device and, for blinds, one of four fixed actions.
+  What a button does lives in `buttons.json` on the PC.
+- The agent only measures and asks for updates while a tablet is connected.
+- Everything goes through the PC, so the panel works while the PC is on.
 
-The now playing helper (a PowerShell script bundled in the jar) only runs while a
-tablet is connected. It reports changes only, the cover is sent over HTTP when the
-track changes, and the tablet animates the progress bar by itself.
+The reasons behind these choices are in [`docs/decisions`](docs/decisions).
+
+### DeckPad or Home Assistant?
+
+[Home Assistant](https://www.home-assistant.io) supports far more devices and automations, but needs a machine that
+is always on. DeckPad is for controlling a few things from the desk while the PC is on, with nothing else to run.
 
 ## Getting started
 
@@ -100,17 +105,18 @@ enter the pairing code: the tablet finds the PC by itself. If your network block
 also enter the PC's local IP (`ipconfig`). Use the settings button at the bottom left to
 change them later. The dot on it shows the state of the connection.
 
-### 3. Generate icons (optional)
+## Configuration
 
-```
-powershell -ExecutionPolicy Bypass -File tools\generate-icons.ps1
-```
+Everything is in `%APPDATA%\DeckPad`:
 
-This creates `%APPDATA%\DeckPad\icons\<button id>.png` for every button it can.
-Put your own PNG with the same name in that folder to override an icon.
-Use `-Force` to regenerate everything.
+| File           | What it holds                                             |
+|----------------|-----------------------------------------------------------|
+| `buttons.json` | the buttons of the Home and Apps pages                    |
+| `icons\`       | one PNG for each button, named after its id               |
+| `house.json`   | names and addresses of the Shelly devices (made by the agent) |
+| `token.txt`    | the pairing code                                          |
 
-## Configuring buttons
+### Buttons
 
 Edit `%APPDATA%\DeckPad\buttons.json` and save it. The tablet updates within a few seconds, and
 tells you if the file has an error (the previous buttons keep working until it is fixed).
@@ -134,7 +140,7 @@ The symbols on the Home page are chosen from the `id`, so keep names like `play-
 | `keys`   | a shortcut such as `ctrl+shift+m`, `win+printscreen` or `f13`                 |
 | `system` | `sleep` (asks for a second tap) or `lock`                                    |
 
-### Muting Discord
+#### Muting Discord
 
 Discord only reacts to `ctrl+shift+m` while its window is active, so use a global keybind on a key
 that no keyboard has:
@@ -144,45 +150,65 @@ that no keyboard has:
 3. Tap *Discord mute* on the tablet, so Discord records F13, and stop recording. The tablet sends the key, so your
    keyboard does not need to have it.
 
+### Icons
+
+```
+powershell -ExecutionPolicy Bypass -File tools\generate-icons.ps1
+```
+
+This creates `%APPDATA%\DeckPad\icons\<button id>.png` for every button it can.
+Put your own PNG with the same name in that folder to override an icon.
+Use `-Force` to regenerate everything.
+
+### Blinds and energy meters (Shelly)
+
+The page appears by itself when the agent finds a supported Shelly on the network of the PC. The Shelly app
+is not needed on the PC, and neither is an account.
+
+- Supported: Shelly 2PM (Plus and Gen3) in cover mode, and Shelly EM (first channel). Devices with a password are ignored.
+- Hold a card to give it a name. Percentages appear on blinds that were calibrated in the Shelly app.
+- On an energy meter, a negative value means that more is produced than used.
+- Names and addresses are kept in `%APPDATA%\DeckPad\house.json`. If the house has a second router, add its network
+  there and restart the agent: `"networks": ["192.168.1"]`.
+
 ## Security
 
 - Every connection, and every icon or cover request, must present the pairing code.
 - The tablet only connects to a PC that proves it knows the pairing code when it is found automatically.
 - The tablet sends button IDs only, never commands.
 - Targets for `open` are validated against an allow-list of schemes, and `launch` only runs `.lnk`, `.exe` and `.url` files.
+- For blinds, the tablet can only open, close, stop or set a position. The agent only searches private networks.
 - Traffic is **not encrypted** (`ws://`, `http://`), so use it on a trusted home network.
-
-## Design decisions
-
-Short notes on why things are built this way are in [`docs/decisions`](docs/decisions).
 
 ## Tested on
 
-- PC: Windows 11, Java 21
+- PC: Windows 11, Java 21, AMD graphics card
 - Tablet: Samsung Galaxy Tab 3 10.1 (Android 4.4.2, a 2013 device)
+- House: Shelly Plus 2PM, Shelly 2PM Gen3 and Shelly EM, on two networks
 
 ## Roadmap
 
-- [x] Agent: WebSocket server that opens an app
-- [x] Android app connected to the agent
-- [x] Configurable button grid (JSON)
-- [x] Media keys
-- [x] Pairing code
-- [x] System tray icon and standalone `.exe`
-- [x] Start with Windows (startup shortcut)
-- [x] Launch action for shortcuts, executables and Steam games
-- [x] Home page with clock and media controls
-- [x] Apps page with icons
-- [x] Now playing (title, artist, cover art, progress)
+**Done**
+
+- [x] Apps, media controls, keyboard shortcuts and system actions
+- [x] Now playing, PC stats, colours from the cover art
+- [x] Pairing code, automatic discovery, live reload
+- [x] System tray icon, standalone `.exe`, start with Windows
+- [x] Shelly blinds and energy meters
+
+**Next**
+
+- [ ] Doorbell alert with a picture
+- [ ] Security cameras
+- [ ] Electric car battery and charging state
+- [ ] Dim the screen at night
+
+**Later**
+
 - [ ] Installer
-- [x] Finds the PC automatically
-- [x] Buttons and icons reload without restarting the agent
-- [x] Keyboard shortcuts and system actions (lock, sleep)
-- [x] PC stats (CPU, RAM, GPU load and temperature on AMD cards)
-- [ ] GPU stats for NVIDIA and Intel cards
-- [ ] Script actions
+- [ ] Graphics card stats for NVIDIA and Intel
 - [ ] Button state feedback (e.g. muted microphone)
-- [ ] Secondary screen mode
+- [ ] Script actions
 
 ## Tech stack
 

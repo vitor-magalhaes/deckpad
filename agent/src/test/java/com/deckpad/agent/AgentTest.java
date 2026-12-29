@@ -1,16 +1,22 @@
 package com.deckpad.agent;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.WString;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -126,5 +132,70 @@ class AgentTest {
         String message = stats.message();
         System.out.println(message);
         assertTrue(message.contains("\"ram\":"));
+    }
+
+    private static JsonNode json(String text) throws IOException {
+        return new ObjectMapper().readTree(text);
+    }
+
+    @Test
+    void recognisesOnlySupportedShellys() throws IOException {
+        assertEquals("cover", House.kindOf(json("{\"id\":\"a\",\"gen\":3,\"profile\":\"cover\",\"auth_en\":false}")));
+        assertEquals("energy", House.kindOf(json("{\"type\":\"SHEM\",\"mac\":\"AB\",\"auth\":false}")));
+        assertNull(House.kindOf(json("{\"id\":\"a\",\"gen\":2,\"profile\":\"switch\"}")));
+        assertNull(House.kindOf(json("{\"id\":\"a\",\"gen\":3,\"profile\":\"cover\",\"auth_en\":true}")));
+        assertNull(House.kindOf(json("[]")));
+    }
+
+    @Test
+    void searchesOnlyHomeNetworks() {
+        for (String network : new String[]{"192.168.1", "10.0.5", "172.16.0"}) {
+            assertTrue(House.isPrivateNetwork(network), network);
+        }
+        for (String network : new String[]{null, "", "8.8.8", "192.168.1.5", "192.168.300", "172.32.0", "evil.com"}) {
+            assertFalse(House.isPrivateNetwork(network), network);
+        }
+    }
+
+    @Test
+    void controlsBlindsAndKeepsTheirNames() throws Exception {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        HttpServer shelly = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        shelly.createContext("/", exchange -> {
+            requests.add(exchange.getRequestURI().toString());
+            byte[] body = "{\"state\":\"stopped\",\"pos_control\":true,\"current_pos\":40}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        shelly.start();
+        try {
+            Path file = dir.resolve("house.json");
+            CountDownLatch read = new CountDownLatch(1);
+            House house = new House(file, m -> {
+                if (m.contains("\"position\":40")) read.countDown();
+            });
+            JsonNode info = json("{\"id\":\"blind-x\",\"name\":null,\"gen\":3,\"profile\":\"cover\"}");
+            house.found("192.0.2.1", info);
+            house.found("127.0.0.1:" + shelly.getAddress().getPort(), info); // same device, new address
+
+            assertTrue(house.command("blind-x", "position", 50).get(10, TimeUnit.SECONDS));
+            assertEquals("/rpc/Cover.GoToPosition?id=0&pos=50", requests.get(0));
+            assertTrue(read.await(10, TimeUnit.SECONDS));
+
+            int before = requests.size();
+            assertFalse(house.command("blind-x", "position", 101).get());
+            assertFalse(house.command("blind-x", "Reboot", 0).get());
+            assertFalse(house.command("other", "open", 0).get());
+            assertEquals(before, requests.size());
+
+            assertFalse(house.rename("blind-x", "  "));
+            assertTrue(house.rename("blind-x", "Kitchen"));
+            JsonNode covers = json(new House(file, m -> { }).message()).path("covers");
+            assertEquals(1, covers.size());
+            assertEquals("Kitchen", covers.get(0).path("name").asText());
+        } finally {
+            shelly.stop(0);
+        }
     }
 }

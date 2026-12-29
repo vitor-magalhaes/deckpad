@@ -44,6 +44,8 @@ public class Main {
         NowPlaying nowPlaying = new NowPlaying(dataDir, Main::broadcast);
         Runtime.getRuntime().addShutdownHook(new Thread(nowPlaying::shutdown));
 
+        House house = new House(dataDir.resolve("house.json"), Main::broadcast);
+
         Javalin app = Javalin.create();
 
         // Icons and the current cover are served only to clients that know the pairing code.
@@ -93,6 +95,7 @@ public class Main {
                 CLIENTS.add(ctx);
                 nowPlaying.clientConnected();
                 send(ctx, nowPlaying.message());
+                send(ctx, house.message());
             });
             ws.onClose(ctx -> {
                 System.out.println("Client disconnected");
@@ -106,8 +109,13 @@ public class Main {
                 }
                 try {
                     JsonNode msg = MAPPER.readTree(ctx.message());
-                    if ("press".equals(msg.path("type").asText())) {
-                        handlePress(config.current(), msg.path("id").asText(), ctx);
+                    String id = msg.path("id").asText();
+                    switch (msg.path("type").asText()) {
+                        case "press" -> handlePress(config.current(), id, ctx);
+                        case "blind" -> house.command(id, msg.path("command").asText(), msg.path("position").asInt(-1))
+                                .thenAccept(ok -> send(ctx, result(ok ? "ok" : "error", id)));
+                        case "rename" -> send(ctx, result(house.rename(id, msg.path("name").asText()) ? "ok" : "error", id));
+                        default -> { }
                     }
                 } catch (Exception e) {
                     send(ctx, result("error", null));
@@ -128,6 +136,7 @@ public class Main {
             }
         });
         startStats();
+        house.start(() -> !CLIENTS.isEmpty());
 
         Tray.init(pairing.token(), PORT, () -> {
             nowPlaying.shutdown();

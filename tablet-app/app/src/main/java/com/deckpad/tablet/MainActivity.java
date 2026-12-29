@@ -112,12 +112,14 @@ public class MainActivity extends Activity {
     private BackdropView backdrop;
     private RailButton railHome;
     private RailButton railApps;
+    private RailButton railHouse;
     private TextClock railClock;
     private View statusDot;
     private TextView notice;
     private View homePage;
     private View appsPage;
-    private boolean homeVisible = true;
+    private HousePage housePage;
+    private View currentPage;
     private LinearLayout transportRow;
     private LinearLayout volumeRow;
     private LinearLayout appsGrid;
@@ -185,10 +187,13 @@ public class MainActivity extends Activity {
         backdrop = new BackdropView(this);
         homePage = buildHomePage();
         appsPage = buildAppsPage();
+        housePage = new HousePage(this, screenWidthDp - RAIL_DP, this::sendNow);
+        currentPage = homePage;
 
         FrameLayout pages = new FrameLayout(this);
         pages.addView(homePage, new FrameLayout.LayoutParams(MATCH, MATCH));
         pages.addView(appsPage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        pages.addView(housePage, new FrameLayout.LayoutParams(MATCH, MATCH));
         FrameLayout.LayoutParams noticeParams = new FrameLayout.LayoutParams(
                 WRAP, WRAP, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         noticeParams.topMargin = dp(20);
@@ -204,6 +209,7 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         appsPage.setVisibility(View.GONE);
+        housePage.setVisibility(View.GONE);
         styleRail();
         clearNowPlaying();
         handler.post(progressTick);
@@ -241,18 +247,22 @@ public class MainActivity extends Activity {
         rail.setPadding(0, dp(20), 0, dp(12));
         rail.setBackgroundColor(0x33000000);
 
-        // Only on the Apps page: Home already has the big clock.
+        // Hidden on the Home page: Home already has the big clock.
         railClock = makeClock("HH:mm", 20, Typeface.DEFAULT_BOLD, Style.TEXT);
         railClock.setAlpha(0f);
         rail.addView(railClock, new LinearLayout.LayoutParams(WRAP, dp(32)));
 
         rail.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
         railHome = makeRailButton(Glyph.Kind.HOME, "Home");
-        railHome.view.setOnClickListener(v -> showPage(true));
+        railHome.view.setOnClickListener(v -> showPage(homePage));
         railApps = makeRailButton(Glyph.Kind.APPS, "Apps");
-        railApps.view.setOnClickListener(v -> showPage(false));
+        railApps.view.setOnClickListener(v -> showPage(appsPage));
+        railHouse = makeRailButton(Glyph.Kind.BLINDS, "House");
+        railHouse.view.setOnClickListener(v -> showPage(housePage));
+        railHouse.view.setVisibility(View.GONE); // until the agent finds something to control
         addRailButton(rail, railHome.view);
         addRailButton(rail, railApps.view);
+        addRailButton(rail, railHouse.view);
         rail.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
 
         // Settings, with a dot that shows the state of the connection.
@@ -293,8 +303,9 @@ public class MainActivity extends Activity {
     }
 
     private void styleRail() {
-        styleRailButton(railHome, homeVisible);
-        styleRailButton(railApps, !homeVisible);
+        styleRailButton(railHome, currentPage == homePage);
+        styleRailButton(railApps, currentPage == appsPage);
+        styleRailButton(railHouse, currentPage == housePage);
     }
 
     private void styleRailButton(RailButton button, boolean active) {
@@ -304,16 +315,21 @@ public class MainActivity extends Activity {
                 : Style.ghost(this, 20));
     }
 
-    private void showPage(boolean home) {
-        if (home == homeVisible) return;
-        homeVisible = home;
-        View shown = home ? homePage : appsPage;
-        (home ? appsPage : homePage).setVisibility(View.GONE);
-        shown.setVisibility(View.VISIBLE);
-        shown.setAlpha(0f);
-        shown.setTranslationY(dp(home ? -20 : 20));
-        shown.animate().alpha(1f).translationY(0f).setDuration(220);
-        railClock.animate().alpha(home ? 0f : 1f).setDuration(220);
+    // Pages are stacked in the order of the rail, so they slide in from that side.
+    private int pageIndex(View page) {
+        return page == homePage ? 0 : page == appsPage ? 1 : 2;
+    }
+
+    private void showPage(View page) {
+        if (page == currentPage) return;
+        boolean down = pageIndex(page) > pageIndex(currentPage);
+        currentPage.setVisibility(View.GONE);
+        currentPage = page;
+        page.setVisibility(View.VISIBLE);
+        page.setAlpha(0f);
+        page.setTranslationY(dp(down ? 20 : -20));
+        page.animate().alpha(1f).translationY(0f).setDuration(220);
+        railClock.animate().alpha(page == homePage ? 0f : 1f).setDuration(220);
         styleRail();
     }
 
@@ -804,6 +820,10 @@ public class MainActivity extends Activity {
                 updateNowPlaying(msg);
             } else if ("stats".equals(type)) {
                 updateStats(msg);
+            } else if ("house".equals(type)) {
+                boolean any = housePage.update(msg);
+                railHouse.view.setVisibility(any ? View.VISIBLE : View.GONE);
+                if (!any && currentPage == housePage) showPage(homePage);
             } else if ("notice".equals(type)) {
                 showNotice(msg.optString("text"), false);
             } else if ("result".equals(type)) {
@@ -812,6 +832,7 @@ public class MainActivity extends Activity {
                     flashQuickButton(id);
                 } else {
                     String label = labels.get(id);
+                    if (label == null) label = housePage.nameOf(id);
                     showNotice("Action failed: " + (label != null ? label : id), true);
                 }
             }
@@ -1205,12 +1226,20 @@ public class MainActivity extends Activity {
                     return; // do not retry with a wrong code
                 }
                 statsRow.setVisibility(View.GONE);
+                housePage.setOffline();
                 if (!retrying) {
                     setConnectionState(Style.WAITING, "Looking for the PC...");
                 }
                 searchPc();
             }
         });
+    }
+
+    // For blinds: a command that cannot be sent now is dropped, never run later by surprise.
+    private void sendNow(JSONObject message) {
+        if (!connected || socket == null || !socket.send(message.toString())) {
+            showNotice("Not connected to the PC", true);
+        }
     }
 
     private void send(String json) {

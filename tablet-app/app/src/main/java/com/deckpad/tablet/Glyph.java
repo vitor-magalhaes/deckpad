@@ -15,7 +15,7 @@ import android.graphics.drawable.Drawable;
 final class Glyph extends Drawable {
 
     enum Kind { HOME, APPS, SETTINGS, PLAY, PAUSE, STOP, PREVIOUS, NEXT, VOLUME_DOWN, VOLUME_UP, MUTE, NOTE,
-        MICROPHONE_OFF, CAMERA, MOON, LOCK, KEYBOARD }
+        MICROPHONE_OFF, CAMERA, MOON, LOCK, KEYBOARD, BLINDS, UP, DOWN }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -161,6 +161,21 @@ final class Glyph extends Drawable {
                 segment(canvas, 12, 10.5f, 12.1f, 10.5f);
                 segment(canvas, 16.5f, 10.5f, 16.6f, 10.5f);
                 segment(canvas, 8.5f, 14, 15.5f, 14);
+                break;
+            case BLINDS:
+                segment(canvas, 4, 5, 20, 5);
+                segment(canvas, 6, 9.2f, 18, 9.2f);
+                segment(canvas, 6, 13.4f, 18, 13.4f);
+                segment(canvas, 6, 17.6f, 18, 17.6f);
+                segment(canvas, 12, 17.6f, 12, 20.5f);
+                break;
+            case UP:
+                segment(canvas, 5.5f, 15, 12, 8.5f);
+                segment(canvas, 12, 8.5f, 18.5f, 15);
+                break;
+            case DOWN:
+                segment(canvas, 5.5f, 9, 12, 15.5f);
+                segment(canvas, 12, 15.5f, 18.5f, 9);
                 break;
         }
     }
