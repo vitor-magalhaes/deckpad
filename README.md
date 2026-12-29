@@ -13,6 +13,7 @@ sends button presses to the agent over the local network.
 
 - Home page with a large clock, the date, a now playing card and media controls
 - Now playing: title, artist, cover art and progress bar of whatever plays on the PC (Spotify, browser, ...)
+- Full screen dark interface whose background and accent colour follow the cover art
 - Apps page: a grid of tiles with icons, defined in a JSON file on the PC
 - Open apps, games and websites (`spotify:`, `steam://rungameid/...`, `https://...`)
 - Launch any Start Menu shortcut, `.exe` or Steam game shortcut
@@ -87,8 +88,8 @@ Windows Firewall will ask for permission the first time: allow the agent on your
 ### 2. Install the tablet app
 
 Open `tablet-app` in Android Studio and run it on the tablet. On first launch,
-enter the PC's local IP (`ipconfig`) and the pairing code. Long-press the status
-text at the top to change them later.
+enter the PC's local IP (`ipconfig`) and the pairing code. Use the settings button at
+the bottom left to change them later. The dot on it shows the state of the connection.
 
 ### 3. Generate icons (optional)
 
@@ -104,6 +105,7 @@ Use `-Force` to regenerate everything.
 
 Edit `%APPDATA%\DeckPad\buttons.json` and restart the agent. The tablet picks up the new buttons by itself.
 Buttons with the `media` action appear on the Home page, all others on the Apps page.
+The symbol of a media button is chosen from its `id`, so keep names like `play-pause`, `next`, `vol-up` or `mute`.
 
 ```json
 [

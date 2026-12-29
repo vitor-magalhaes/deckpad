@@ -1,3 +1,5 @@
 <resources>
-    <style name="Theme.DeckPad" parent="android:Theme.Holo.NoActionBar" />
+    <style name="Theme.DeckPad" parent="android:Theme.Holo.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/background</item>
+    </style>
 </resources>

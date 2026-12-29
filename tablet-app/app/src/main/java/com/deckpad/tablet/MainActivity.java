@@ -1,29 +1,33 @@
 package com.deckpad.tablet;
 
+import android.animation.ArgbEvaluator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
+import android.app.Dialog;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextClock;
 import android.widget.TextView;
@@ -36,6 +40,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -50,21 +55,24 @@ import okhttp3.WebSocketListener;
 public class MainActivity extends Activity {
 
     private static final long RECONNECT_DELAY_MS = 3000;
+    private static final long NOTICE_MS = 3000;
     private static final int CLOSE_UNAUTHORIZED = 4001;
-    private static final int COLUMNS = 4;
-    private static final int ROW_HEIGHT_DP = 160;
-    private static final int ICON_SIZE_DP = 72;
-    private static final int MARGIN_DP = 6;
-    private static final int HOME_WIDTH_DP = 720;
-    private static final int COVER_SIZE_DP = 150;
-    private static final int COLOR_ACTIVE = 0xFF33B5E5;
-    private static final int COLOR_INACTIVE = 0xFFAAAAAA;
+    private static final int RAIL_DP = 88;
+    private static final int PAGE_PADDING_DP = 32;
+    private static final int TILE_MARGIN_DP = 8;
+    private static final int TILE_MIN_WIDTH_DP = 190;
+    private static final int TILE_MIN_HEIGHT_DP = 150;
+    private static final int TILE_MAX_HEIGHT_DP = 200;
+    private static final int ICON_SIZE_DP = 80;
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
     private final OkHttpClient client = new OkHttpClient.Builder()
             .pingInterval(15, TimeUnit.SECONDS)
             .build();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Map<String, Bitmap> iconCache = new HashMap<String, Bitmap>();
+    private final Map<String, Icon> iconCache = new HashMap<String, Icon>();
+    private final Map<String, String> labels = new HashMap<String, String>();
 
     private final Runnable reconnectTask = new Runnable() {
         @Override
@@ -82,238 +90,436 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable hideNoticeTask = this::hideNotice;
+
     private WebSocket socket;
     private boolean connected = false;
+    private boolean retrying = false;
     private boolean destroyed = false;
     private String pendingMessage;
 
-    private TextView status;
-    private TextView tabHome;
-    private TextView tabApps;
+    private int screenWidthDp;
+    private int screenHeightDp;
+    private int accent = Style.ACCENT;
+    private ValueAnimator accentAnimator;
+
+    private BackdropView backdrop;
+    private RailButton railHome;
+    private RailButton railApps;
+    private TextClock railClock;
+    private View statusDot;
+    private TextView notice;
     private View homePage;
     private View appsPage;
-    private LinearLayout mediaRow;
+    private boolean homeVisible = true;
+    private LinearLayout transportRow;
+    private LinearLayout volumeRow;
     private LinearLayout appsGrid;
 
     // Now playing card
     private ImageView coverView;
     private TextView npTitle;
     private TextView npArtist;
-    private TextView npTime;
-    private ProgressBar npProgress;
+    private TextView npElapsed;
+    private TextView npTotal;
+    private View npProgressGroup;
+    private TrackProgressView npProgress;
+    private Glyph playGlyph;
+    private GradientDrawable playBackground;
     private int coverVersion = 0;
     private int npPosition = 0;
     private int npDuration = 0;
     private boolean npPlaying = false;
     private long npReceivedAt = 0;
 
+    private static final class Icon {
+        final Bitmap bitmap;
+        final int color;
+
+        Icon(Bitmap bitmap, int color) {
+            this.bitmap = bitmap;
+            this.color = color;
+        }
+    }
+
+    private static final class RailButton {
+        final ImageView view;
+        final Glyph glyph;
+
+        RailButton(ImageView view, Glyph glyph) {
+            this.view = view;
+            this.glyph = glyph;
+        }
+    }
+
+    private interface BitmapHandler {
+        /** Called on a background thread. */
+        void onBitmap(Bitmap bitmap);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        DisplayMetrics metrics = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
+        screenWidthDp = (int) (metrics.widthPixels / metrics.density);
+        screenHeightDp = (int) (metrics.heightPixels / metrics.density);
 
-        // Top bar: tabs on the left, connection status on the right.
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(0xFF1A1A1A);
-
-        tabHome = makeTab("Home");
-        tabHome.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showPage(true);
-            }
-        });
-        tabApps = makeTab("Apps");
-        tabApps.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showPage(false);
-            }
-        });
-
-        status = new TextView(this);
-        status.setText("Connecting...");
-        status.setTextSize(14);
-        status.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        status.setPadding(dp(16), dp(16), dp(16), dp(16));
-        status.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                connect();
-            }
-        });
-        status.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                showSettings();
-                return true;
-            }
-        });
-
-        bar.addView(tabHome, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        bar.addView(tabApps, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        bar.addView(status, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        // Home page: clock, date, now playing card and media controls.
-        LinearLayout home = new LinearLayout(this);
-        home.setOrientation(LinearLayout.VERTICAL);
-        home.setGravity(Gravity.CENTER);
-        home.setPadding(0, dp(16), 0, dp(16));
-
-        TextClock clock = new TextClock(this);
-        clock.setFormat24Hour("HH:mm");
-        clock.setFormat12Hour("HH:mm");
-        clock.setTextSize(90);
-        clock.setGravity(Gravity.CENTER);
-
-        TextClock date = new TextClock(this);
-        date.setFormat24Hour("EEEE, d MMMM yyyy");
-        date.setFormat12Hour("EEEE, d MMMM yyyy");
-        date.setTextSize(24);
-        date.setTextColor(COLOR_INACTIVE);
-        date.setGravity(Gravity.CENTER);
-
-        mediaRow = new LinearLayout(this);
-        mediaRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        home.addView(clock, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        home.addView(date, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                dp(HOME_WIDTH_DP), LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(28);
-        home.addView(buildNowPlayingCard(), cardParams);
-
-        LinearLayout.LayoutParams mediaParams = new LinearLayout.LayoutParams(
-                dp(HOME_WIDTH_DP), dp(100));
-        mediaParams.topMargin = dp(20);
-        home.addView(mediaRow, mediaParams);
-
-        ScrollView homeScroll = new ScrollView(this);
-        homeScroll.setFillViewport(true);
-        homeScroll.addView(home, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        homePage = homeScroll;
-
-        // Apps page: scrollable grid.
-        ScrollView scroll = new ScrollView(this);
-        appsGrid = new LinearLayout(this);
-        appsGrid.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(appsGrid, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        appsPage = scroll;
+        backdrop = new BackdropView(this);
+        homePage = buildHomePage();
+        appsPage = buildAppsPage();
 
         FrameLayout pages = new FrameLayout(this);
-        pages.addView(homePage, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        pages.addView(appsPage, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        pages.addView(homePage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        pages.addView(appsPage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        FrameLayout.LayoutParams noticeParams = new FrameLayout.LayoutParams(
+                WRAP, WRAP, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        noticeParams.topMargin = dp(20);
+        pages.addView(buildNotice(), noticeParams);
 
-        root.addView(bar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        root.addView(pages, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout columns = new LinearLayout(this);
+        columns.addView(buildRail(), new LinearLayout.LayoutParams(dp(RAIL_DP), MATCH));
+        columns.addView(pages, new LinearLayout.LayoutParams(0, MATCH, 1f));
+
+        FrameLayout root = new FrameLayout(this);
+        root.addView(backdrop, new FrameLayout.LayoutParams(MATCH, MATCH));
+        root.addView(columns, new FrameLayout.LayoutParams(MATCH, MATCH));
         setContentView(root);
 
-        showPage(true);
+        appsPage.setVisibility(View.GONE);
+        styleRail();
         clearNowPlaying();
         handler.post(progressTick);
 
+        connect();
         if (agentUrl() == null) {
-            status.setText("Not configured (long-press here)");
             showSettings();
-        } else {
-            connect();
         }
     }
 
-    private int dp(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density);
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            // Full screen. A swipe from the edge shows the system bars for a moment.
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
     }
 
-    private TextView makeTab(String text) {
-        TextView tab = new TextView(this);
-        tab.setText(text);
-        tab.setTextSize(20);
-        tab.setPadding(dp(24), dp(16), dp(24), dp(16));
-        return tab;
+    private int dp(float value) {
+        return Style.dp(this, value);
     }
 
-    private void styleTab(TextView tab, boolean active) {
-        tab.setTextColor(active ? COLOR_ACTIVE : COLOR_INACTIVE);
-        tab.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+    // ---- Navigation rail and notices ----
+
+    private View buildRail() {
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setGravity(Gravity.CENTER_HORIZONTAL);
+        rail.setPadding(0, dp(20), 0, dp(12));
+        rail.setBackgroundColor(0x33000000);
+
+        // Only on the Apps page: Home already has the big clock.
+        railClock = makeClock("HH:mm", 20, Typeface.DEFAULT_BOLD, Style.TEXT);
+        railClock.setAlpha(0f);
+        rail.addView(railClock, new LinearLayout.LayoutParams(WRAP, dp(32)));
+
+        rail.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
+        railHome = makeRailButton(Glyph.Kind.HOME, "Home");
+        railHome.view.setOnClickListener(v -> showPage(true));
+        railApps = makeRailButton(Glyph.Kind.APPS, "Apps");
+        railApps.view.setOnClickListener(v -> showPage(false));
+        addRailButton(rail, railHome.view);
+        addRailButton(rail, railApps.view);
+        rail.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
+
+        // Settings, with a dot that shows the state of the connection.
+        RailButton settings = makeRailButton(Glyph.Kind.SETTINGS, "Connection settings");
+        settings.view.setBackground(Style.ghost(this, 20));
+        settings.view.setOnClickListener(v -> showSettings());
+        statusDot = new View(this);
+        FrameLayout settingsFrame = new FrameLayout(this);
+        settingsFrame.addView(settings.view, new FrameLayout.LayoutParams(MATCH, MATCH));
+        FrameLayout.LayoutParams dotParams = new FrameLayout.LayoutParams(
+                dp(9), dp(9), Gravity.TOP | Gravity.RIGHT);
+        dotParams.setMargins(0, dp(11), dp(11), 0);
+        settingsFrame.addView(statusDot, dotParams);
+        addRailButton(rail, settingsFrame);
+        return rail;
+    }
+
+    private void addRailButton(LinearLayout rail, View view) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(60), dp(60));
+        params.setMargins(0, dp(6), 0, dp(6));
+        rail.addView(view, params);
+    }
+
+    private RailButton makeRailButton(Glyph.Kind kind, String description) {
+        Glyph glyph = new Glyph(kind, Style.GLYPH_DIM);
+        ImageView view = makeGlyphView(glyph, 14, description);
+        return new RailButton(view, glyph);
+    }
+
+    private ImageView makeGlyphView(Glyph glyph, int paddingDp, String description) {
+        ImageView view = new ImageView(this);
+        view.setScaleType(ImageView.ScaleType.FIT_XY);
+        view.setPadding(dp(paddingDp), dp(paddingDp), dp(paddingDp), dp(paddingDp));
+        view.setImageDrawable(glyph);
+        view.setContentDescription(description);
+        Style.addPressEffect(view);
+        return view;
+    }
+
+    private void styleRail() {
+        styleRailButton(railHome, homeVisible);
+        styleRailButton(railApps, !homeVisible);
+    }
+
+    private void styleRailButton(RailButton button, boolean active) {
+        button.glyph.setColor(active ? accent : Style.GLYPH_DIM);
+        button.view.setBackground(active
+                ? Style.rounded(Style.withAlpha(accent, 0x30), dp(20))
+                : Style.ghost(this, 20));
     }
 
     private void showPage(boolean home) {
-        homePage.setVisibility(home ? View.VISIBLE : View.GONE);
-        appsPage.setVisibility(home ? View.GONE : View.VISIBLE);
-        styleTab(tabHome, home);
-        styleTab(tabApps, !home);
+        if (home == homeVisible) return;
+        homeVisible = home;
+        View shown = home ? homePage : appsPage;
+        (home ? appsPage : homePage).setVisibility(View.GONE);
+        shown.setVisibility(View.VISIBLE);
+        shown.setAlpha(0f);
+        shown.setTranslationY(dp(home ? -20 : 20));
+        shown.animate().alpha(1f).translationY(0f).setDuration(220);
+        railClock.animate().alpha(home ? 0f : 1f).setDuration(220);
+        styleRail();
     }
 
-    // Cover on the left, title, artist and progress on the right.
-    private View buildNowPlayingCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        card.setBackground(rounded(0xFF262626));
+    // Floating message, shown only when there is something to say.
+    private View buildNotice() {
+        notice = new TextView(this);
+        notice.setTextColor(Style.TEXT);
+        notice.setTextSize(15);
+        notice.setPadding(dp(22), dp(12), dp(22), dp(12));
+        GradientDrawable background = Style.rounded(0xF01F222D, dp(24));
+        background.setStroke(Math.max(1, dp(1)), Style.STROKE);
+        notice.setBackground(background);
+        notice.setVisibility(View.GONE);
+        notice.setOnClickListener(v -> {
+            if (!connected) connect();
+        });
+        notice.setOnLongClickListener(v -> {
+            showSettings();
+            return true;
+        });
+        return notice;
+    }
 
+    private void setConnectionState(int color, String message) {
+        statusDot.setBackground(Style.rounded(color, dp(5)));
+        if (message == null) {
+            hideNotice();
+        } else {
+            showNotice(message, false);
+        }
+    }
+
+    private void showNotice(String message, boolean temporary) {
+        handler.removeCallbacks(hideNoticeTask);
+        notice.setText(message);
+        notice.animate().cancel();
+        if (notice.getVisibility() != View.VISIBLE) {
+            notice.setVisibility(View.VISIBLE);
+            notice.setAlpha(0f);
+        }
+        notice.animate().alpha(1f).setDuration(200);
+        if (temporary) {
+            handler.postDelayed(hideNoticeTask, NOTICE_MS);
+        }
+    }
+
+    private void hideNotice() {
+        handler.removeCallbacks(hideNoticeTask);
+        notice.animate().cancel();
+        notice.setVisibility(View.GONE);
+    }
+
+    // ---- Pages ----
+
+    private TextView makeText(float size, int color, Typeface typeface) {
+        TextView view = new TextView(this);
+        styleText(view, size, color, typeface);
+        return view;
+    }
+
+    private TextClock makeClock(String format, float size, Typeface typeface, int color) {
+        TextClock clock = new TextClock(this);
+        clock.setFormat24Hour(format);
+        clock.setFormat12Hour(format);
+        styleText(clock, size, color, typeface);
+        return clock;
+    }
+
+    private void styleText(TextView view, float size, int color, Typeface typeface) {
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setTypeface(typeface);
+        view.setIncludeFontPadding(false);
+    }
+
+    // Clock and date at the top, now playing card with the media controls below.
+    private View buildHomePage() {
+        boolean small = screenHeightDp < 600;
+
+        LinearLayout home = new LinearLayout(this);
+        home.setOrientation(LinearLayout.VERTICAL);
+        home.setGravity(Gravity.CENTER_VERTICAL);
+        int padding = dp(small ? 20 : 48);
+        home.setPadding(padding, dp(24), padding, dp(24));
+
+        TextClock clock = makeClock("HH:mm", small ? 72 : 150, Style.THIN, Style.TEXT);
+        TextClock date = makeClock("EEEE, d MMMM", small ? 18 : 28, Style.LIGHT, Style.TEXT_DIM);
+        home.addView(clock, new LinearLayout.LayoutParams(WRAP, WRAP));
+        LinearLayout.LayoutParams dateParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        dateParams.leftMargin = dp(6);
+        home.addView(date, dateParams);
+
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        cardParams.topMargin = dp(small ? 20 : 48);
+        home.addView(buildNowPlayingCard(small), cardParams);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(home, new FrameLayout.LayoutParams(MATCH, WRAP));
+        return scroll;
+    }
+
+    private View buildAppsPage() {
+        appsGrid = new LinearLayout(this);
+        appsGrid.setOrientation(LinearLayout.VERTICAL);
+        int padding = dp(PAGE_PADDING_DP - TILE_MARGIN_DP);
+        appsGrid.setPadding(padding, padding, padding, padding);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(appsGrid, new FrameLayout.LayoutParams(MATCH, WRAP));
+        return scroll;
+    }
+
+    // Cover next to the text and controls, or above them in portrait.
+    private View buildNowPlayingCard(boolean small) {
+        boolean portrait = screenHeightDp > screenWidthDp;
+        int gap = dp(small ? 20 : 32);
+        int coverSize = dp(small ? 160 : 300);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(portrait ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(24), dp(24), dp(24), dp(24));
+        card.setBackground(Style.panel(this, 32));
+
+        FrameLayout coverFrame = new FrameLayout(this);
+        coverFrame.setBackground(Style.rounded(Style.SURFACE, coverSize * 0.07f));
+        ImageView placeholder = new ImageView(this);
+        placeholder.setImageDrawable(new Glyph(Glyph.Kind.NOTE, Style.GLYPH_FAINT));
+        placeholder.setScaleType(ImageView.ScaleType.FIT_XY);
+        coverFrame.addView(placeholder, new FrameLayout.LayoutParams(
+                coverSize / 3, coverSize / 3, Gravity.CENTER));
         coverView = new ImageView(this);
-        coverView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        coverView.setVisibility(View.GONE);
-        LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(
-                dp(COVER_SIZE_DP), dp(COVER_SIZE_DP));
-        coverParams.rightMargin = dp(20);
-        card.addView(coverView, coverParams);
+        coverView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        coverFrame.addView(coverView, new FrameLayout.LayoutParams(MATCH, MATCH));
+        LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(coverSize, coverSize);
+        if (portrait) {
+            coverParams.bottomMargin = gap;
+        } else {
+            coverParams.rightMargin = gap;
+        }
+        card.addView(coverFrame, coverParams);
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
 
-        npTitle = new TextView(this);
-        npTitle.setTextSize(24);
-        npTitle.setTypeface(null, Typeface.BOLD);
-        npTitle.setMaxLines(2);
+        npTitle = makeText(small ? 22 : 34, Style.TEXT, Typeface.DEFAULT_BOLD);
+        npTitle.setMaxLines(small ? 1 : 2);
         npTitle.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(npTitle, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        npArtist = new TextView(this);
-        npArtist.setTextSize(18);
-        npArtist.setTextColor(COLOR_INACTIVE);
-        npArtist.setMaxLines(1);
+        npArtist = makeText(small ? 16 : 21, Style.TEXT_DIM, Typeface.DEFAULT);
+        npArtist.setSingleLine(true);
         npArtist.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams artistParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        artistParams.topMargin = dp(8);
+        info.addView(npArtist, artistParams);
 
-        npProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        npProgress.setMax(1);
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        progressParams.topMargin = dp(small ? 12 : 26);
+        info.addView(buildProgress(), progressParams);
 
-        npTime = new TextView(this);
-        npTime.setTextSize(14);
-        npTime.setTextColor(COLOR_INACTIVE);
+        transportRow = new LinearLayout(this);
+        transportRow.setGravity(Gravity.CENTER_VERTICAL);
+        volumeRow = new LinearLayout(this);
+        volumeRow.setGravity(Gravity.CENTER_VERTICAL);
+        volumeRow.setPadding(dp(6), dp(6), dp(6), dp(6));
+        volumeRow.setVisibility(View.GONE);
+        volumeRow.setBackground(Style.panel(this, 34));
 
-        info.addView(npTitle, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        info.addView(npArtist, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        progressParams.topMargin = dp(16);
-        info.addView(npProgress, progressParams);
-        info.addView(npTime, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout controls = new LinearLayout(this);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.addView(transportRow, new LinearLayout.LayoutParams(WRAP, WRAP));
+        controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        controls.addView(volumeRow, new LinearLayout.LayoutParams(WRAP, WRAP));
+        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        controlsParams.topMargin = dp(small ? 8 : 20);
+        info.addView(controls, controlsParams);
 
-        card.addView(info, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(info, portrait
+                ? new LinearLayout.LayoutParams(MATCH, WRAP)
+                : new LinearLayout.LayoutParams(0, WRAP, 1f));
         return card;
     }
+
+    private View buildProgress() {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        npProgress = new TrackProgressView(this);
+        group.addView(npProgress, new LinearLayout.LayoutParams(MATCH, dp(14)));
+
+        npElapsed = makeText(14, Style.TEXT_DIM, Typeface.DEFAULT);
+        npTotal = makeText(14, Style.TEXT_DIM, Typeface.DEFAULT);
+        LinearLayout times = new LinearLayout(this);
+        times.addView(npElapsed, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        times.addView(npTotal, new LinearLayout.LayoutParams(WRAP, WRAP));
+        LinearLayout.LayoutParams timesParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        timesParams.topMargin = dp(8);
+        group.addView(times, timesParams);
+        npProgressGroup = group;
+        return group;
+    }
+
+    // The accent colour follows the cover of what is playing.
+    private void setAccent(int color) {
+        if (accentAnimator != null) accentAnimator.cancel();
+        if (color == accent) return;
+        accentAnimator = ValueAnimator.ofObject(new ArgbEvaluator(), accent, color);
+        accentAnimator.setDuration(600);
+        accentAnimator.addUpdateListener(a -> {
+            accent = (Integer) a.getAnimatedValue();
+            npProgress.setColor(accent);
+            if (playBackground != null) playBackground.setColor(accent);
+            styleRail();
+        });
+        accentAnimator.start();
+    }
+
+    // ---- Settings ----
 
     private SharedPreferences prefs() {
         return getSharedPreferences("deckpad", MODE_PRIVATE);
@@ -329,40 +535,83 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(20), dp(10), dp(20), dp(10));
+        form.setPadding(dp(28), dp(28), dp(28), dp(24));
+        form.setBackground(Style.rounded(Style.DIALOG, dp(28)));
 
-        final EditText host = new EditText(this);
-        host.setHint("PC IP (e.g. 192.168.1.50)");
-        host.setSingleLine(true);
-        host.setText(prefs().getString("host", ""));
+        TextView title = makeText(24, Style.TEXT, Typeface.DEFAULT_BOLD);
+        title.setText("Connect to PC");
+        form.addView(title);
+        TextView help = makeText(15, Style.TEXT_DIM, Typeface.DEFAULT);
+        help.setText("The pairing code is in the DeckPad tray icon menu on your PC.");
+        help.setPadding(0, dp(8), 0, dp(12));
+        form.addView(help);
 
-        final EditText token = new EditText(this);
-        token.setHint("Pairing code");
-        token.setSingleLine(true);
+        final EditText host = addField(form, "PC IP address", "192.168.1.50", prefs().getString("host", ""));
+        host.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        final EditText token = addField(form, "Pairing code", "", prefs().getString("token", ""));
         token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-        token.setText(prefs().getString("token", ""));
 
-        form.addView(host);
-        form.addView(token);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.RIGHT);
+        TextView cancel = makeTextButton("Cancel", Style.TEXT_DIM, Style.ghost(this, 24));
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        TextView save = makeTextButton("Save", Style.ON_ACCENT, Style.rounded(accent, dp(24)));
+        save.setOnClickListener(v -> {
+            prefs().edit()
+                    .putString("host", host.getText().toString().trim())
+                    .putString("token", token.getText().toString().trim())
+                    .apply();
+            iconCache.clear();
+            retrying = false;
+            dialog.dismiss();
+            connect();
+        });
+        actions.addView(cancel, new LinearLayout.LayoutParams(WRAP, dp(48)));
+        actions.addView(save, new LinearLayout.LayoutParams(WRAP, dp(48)));
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        actionsParams.topMargin = dp(24);
+        form.addView(actions, actionsParams);
 
-        new AlertDialog.Builder(this)
-                .setTitle("Connect to PC")
-                .setView(form)
-                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        prefs().edit()
-                                .putString("host", host.getText().toString().trim())
-                                .putString("token", token.getText().toString().trim())
-                                .apply();
-                        iconCache.clear();
-                        connect();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        dialog.setContentView(scroll);
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        dialog.getWindow().setLayout(dp(Math.min(480, screenWidthDp - 32)), WRAP);
+        dialog.show();
+    }
+
+    private EditText addField(LinearLayout form, String label, String hint, String value) {
+        TextView caption = makeText(13, Style.TEXT_DIM, Typeface.DEFAULT_BOLD);
+        caption.setText(label);
+        caption.setPadding(dp(4), dp(12), 0, dp(8));
+        form.addView(caption);
+
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setTextSize(18);
+        field.setTextColor(Style.TEXT);
+        field.setHint(hint);
+        field.setHintTextColor(0x55FFFFFF);
+        field.setBackground(Style.panel(this, 16));
+        field.setPadding(dp(16), dp(14), dp(16), dp(14));
+        field.setText(value);
+        form.addView(field, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return field;
+    }
+
+    private TextView makeTextButton(String text, int color, Drawable background) {
+        TextView button = makeText(16, color, Typeface.DEFAULT_BOLD);
+        button.setText(text);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(24), 0, dp(24), 0);
+        button.setBackground(background);
+        Style.addPressEffect(button);
+        return button;
     }
 
     private void connect() {
@@ -374,16 +623,18 @@ public class MainActivity extends Activity {
 
         String url = agentUrl();
         if (url == null) {
-            status.setText("Not configured (long-press here)");
+            setConnectionState(Style.ERROR, "Not connected to a PC yet: open the settings");
             return;
         }
-        status.setText("Connecting...");
+        if (!retrying) {
+            setConnectionState(Style.WAITING, "Connecting...");
+        }
 
         Request request;
         try {
             request = new Request.Builder().url(url).build();
         } catch (IllegalArgumentException e) {
-            status.setText("Invalid IP (long-press here to change)");
+            setConnectionState(Style.ERROR, "Invalid IP address: change it in the settings");
             return;
         }
 
@@ -395,7 +646,8 @@ public class MainActivity extends Activity {
                     public void run() {
                         if (ws != socket) return; // ignore old sockets
                         connected = true;
-                        status.setText("Connected");
+                        retrying = false;
+                        setConnectionState(Style.OK, null);
                         if (pendingMessage != null) {
                             ws.send(pendingMessage);
                             pendingMessage = null;
@@ -441,14 +693,14 @@ public class MainActivity extends Activity {
             } else if ("nowplaying".equals(type)) {
                 updateNowPlaying(msg);
             } else if ("result".equals(type)) {
-                if ("ok".equals(msg.optString("status"))) {
-                    status.setText("Connected");
-                } else {
-                    status.setText("Action failed: " + msg.optString("id"));
+                if (!"ok".equals(msg.optString("status"))) {
+                    String id = msg.optString("id");
+                    String label = labels.get(id);
+                    showNotice("Action failed: " + (label != null ? label : id), true);
                 }
             }
         } catch (JSONException e) {
-            status.setText("Invalid message from agent");
+            showNotice("Invalid message from agent", true);
         }
     }
 
@@ -470,7 +722,7 @@ public class MainActivity extends Activity {
         npDuration = msg.optInt("duration", 0);
         npPlaying = "Playing".equals(msg.optString("status"));
         npReceivedAt = SystemClock.elapsedRealtime();
-        updateProgress();
+        updatePlayState();
 
         int cover = msg.optInt("cover", 0);
         if (cover != coverVersion) {
@@ -485,74 +737,58 @@ public class MainActivity extends Activity {
 
     private void clearNowPlaying() {
         npTitle.setText("Nothing playing");
-        npArtist.setText("");
+        npArtist.setText("Play something on your PC");
         npPosition = 0;
         npDuration = 0;
         npPlaying = false;
         coverVersion = 0;
         hideCover();
+        updatePlayState();
+    }
+
+    private void updatePlayState() {
+        if (playGlyph != null) {
+            playGlyph.setKind(npPlaying ? Glyph.Kind.PAUSE : Glyph.Kind.PLAY);
+        }
+        npProgressGroup.setVisibility(npDuration > 0 ? View.VISIBLE : View.GONE);
         updateProgress();
     }
 
     private void hideCover() {
         coverView.setImageBitmap(null);
-        coverView.setVisibility(View.GONE);
+        backdrop.show(null);
+        setAccent(Style.ACCENT);
     }
 
     private void updateProgress() {
-        int pos = npPosition;
+        if (npDuration <= 0) return;
+        float pos = npPosition;
         if (npPlaying) {
-            pos += (int) ((SystemClock.elapsedRealtime() - npReceivedAt) / 1000);
+            pos += (SystemClock.elapsedRealtime() - npReceivedAt) / 1000f;
         }
-        if (npDuration > 0 && pos > npDuration) {
-            pos = npDuration;
-        }
-        npProgress.setMax(Math.max(npDuration, 1));
-        npProgress.setProgress(npDuration > 0 ? pos : 0);
-        npTime.setText(npDuration > 0 ? formatTime(pos) + " / " + formatTime(npDuration) : "");
+        pos = Math.min(pos, npDuration);
+        npProgress.setFraction(pos / npDuration);
+        npElapsed.setText(formatTime((int) pos));
+        npTotal.setText(formatTime(npDuration));
     }
 
     private String formatTime(int seconds) {
-        return String.format("%d:%02d", seconds / 60, seconds % 60);
+        return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
     }
 
     private void loadCover(final int version) {
-        String host = prefs().getString("host", "").trim();
-        String token = prefs().getString("token", "").trim();
-        Request request;
-        try {
-            request = new Request.Builder()
-                    .url("http://" + host + ":8080/cover?token=" + token + "&v=" + version)
-                    .build();
-        } catch (IllegalArgumentException e) {
-            return;
-        }
-        client.newCall(request).enqueue(new Callback() {
-            @Override
-            public void onFailure(Call call, IOException e) {
-                // No cover: the card just shows the text.
-            }
-
-            @Override
-            public void onResponse(Call call, Response response) throws IOException {
-                try {
-                    if (!response.isSuccessful() || response.body() == null) return;
-                    final Bitmap bitmap = BitmapFactory.decodeStream(response.body().byteStream());
-                    if (bitmap == null) return;
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (version != coverVersion) return; // a newer cover is on its way
-                            coverView.setImageBitmap(bitmap);
-                            coverView.setVisibility(View.VISIBLE);
-                        }
-                    });
-                } finally {
-                    if (response.body() != null) {
-                        response.body().close();
-                    }
-                }
-            }
+        fetchBitmap("/cover?v=" + version + "&", bitmap -> {
+            final Bitmap cover = Images.roundedSquare(bitmap, 0.07f);
+            final Bitmap blurred = Images.blurred(bitmap);
+            final int color = Images.readableAccent(Images.mainColor(bitmap, Style.ACCENT));
+            handler.post(() -> {
+                if (version != coverVersion) return; // a newer cover is on its way
+                coverView.setImageBitmap(cover);
+                coverView.setAlpha(0f);
+                coverView.animate().alpha(1f).setDuration(300);
+                backdrop.show(blurred);
+                setAccent(color);
+            });
         });
     }
 
@@ -560,58 +796,104 @@ public class MainActivity extends Activity {
 
     // Media buttons go to the Home page, everything else to the Apps page.
     private void showButtons(JSONArray buttons) throws JSONException {
-        mediaRow.removeAllViews();
+        transportRow.removeAllViews();
+        volumeRow.removeAllViews();
         appsGrid.removeAllViews();
+        labels.clear();
+        playGlyph = null;
+        playBackground = null;
 
         List<JSONObject> apps = new ArrayList<JSONObject>();
         for (int i = 0; i < buttons.length(); i++) {
             JSONObject b = buttons.getJSONObject(i);
+            labels.put(b.getString("id"), b.getString("label"));
             if ("media".equals(b.optString("action"))) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-                lp.setMargins(dp(MARGIN_DP), 0, dp(MARGIN_DP), 0);
-                mediaRow.addView(makeButton(b, 18), lp);
+                addMediaButton(b);
             } else {
                 apps.add(b);
             }
         }
+        volumeRow.setVisibility(volumeRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        showApps(apps);
+    }
+
+    private void showApps(List<JSONObject> apps) throws JSONException {
+        int gridWidth = screenWidthDp - RAIL_DP - 2 * (PAGE_PADDING_DP - TILE_MARGIN_DP);
+        int columns = Math.max(2, gridWidth / (TILE_MIN_WIDTH_DP + 2 * TILE_MARGIN_DP));
+        int rows = Math.max(1, (apps.size() + columns - 1) / columns);
+        // Tiles stretch to fill the screen, within limits. If they do not fit, the page scrolls.
+        int gridHeight = screenHeightDp - 2 * (PAGE_PADDING_DP - TILE_MARGIN_DP);
+        int tileHeight = Math.max(TILE_MIN_HEIGHT_DP, Math.min(TILE_MAX_HEIGHT_DP,
+                gridHeight / rows - 2 * TILE_MARGIN_DP));
 
         LinearLayout row = null;
-        for (int i = 0; i < apps.size(); i++) {
-            if (i % COLUMNS == 0) {
+        for (int i = 0; i < rows * columns; i++) {
+            if (i % columns == 0) {
                 row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                appsGrid.addView(row, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, dp(ROW_HEIGHT_DP)));
+                appsGrid.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
             }
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-            lp.setMargins(dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP));
-            row.addView(makeTile(apps.get(i)), lp);
-        }
-
-        // Fill the last row so every tile keeps the same size.
-        int remainder = apps.size() % COLUMNS;
-        if (remainder != 0 && row != null) {
-            for (int i = remainder; i < COLUMNS; i++) {
-                row.addView(new View(this), new LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-            }
+            // Empty views fill the last row so every tile keeps the same size.
+            View tile = i < apps.size() ? makeTile(apps.get(i)) : new View(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(tileHeight), 1f);
+            lp.setMargins(dp(TILE_MARGIN_DP), dp(TILE_MARGIN_DP), dp(TILE_MARGIN_DP), dp(TILE_MARGIN_DP));
+            row.addView(tile, lp);
         }
     }
 
-    private Button makeButton(JSONObject b, int textSize) throws JSONException {
+    // The agent does not send the target of a button, so its symbol is chosen from the id.
+    private static Glyph.Kind mediaKind(String id) {
+        String name = id.toLowerCase(Locale.ROOT);
+        if (name.contains("play")) return Glyph.Kind.PLAY;
+        if (name.contains("prev")) return Glyph.Kind.PREVIOUS;
+        if (name.contains("next")) return Glyph.Kind.NEXT;
+        if (name.contains("stop")) return Glyph.Kind.STOP;
+        if (name.contains("mute")) return Glyph.Kind.MUTE;
+        if (name.contains("vol") && name.contains("down")) return Glyph.Kind.VOLUME_DOWN;
+        if (name.contains("vol") && name.contains("up")) return Glyph.Kind.VOLUME_UP;
+        return null;
+    }
+
+    private void addMediaButton(JSONObject b) throws JSONException {
         final String id = b.getString("id");
-        Button button = new Button(this);
-        button.setText(b.getString("label"));
-        button.setTextSize(textSize);
-        button.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                send(pressMessage(id));
+        String label = b.getString("label");
+        Glyph.Kind kind = mediaKind(id);
+
+        View button;
+        LinearLayout row = transportRow;
+        int width = dp(68);
+        int height = dp(68);
+        if (kind == null) {
+            button = makeTextButton(label, Style.TEXT, Style.ghost(this, 34));
+            width = WRAP;
+        } else if (kind == Glyph.Kind.PLAY) {
+            playGlyph = new Glyph(npPlaying ? Glyph.Kind.PAUSE : Glyph.Kind.PLAY, Style.ON_ACCENT);
+            playBackground = Style.rounded(accent, dp(44));
+            button = makeGlyphView(playGlyph, 22, label);
+            button.setBackground(playBackground);
+            width = dp(88);
+            height = dp(88);
+        } else {
+            boolean volume = kind == Glyph.Kind.VOLUME_DOWN || kind == Glyph.Kind.VOLUME_UP
+                    || kind == Glyph.Kind.MUTE;
+            if (volume) {
+                row = volumeRow;
+                width = dp(64);
+                height = dp(56);
             }
-        });
-        return button;
+            ImageView view = makeGlyphView(new Glyph(kind, Style.TEXT), 17, label);
+            if (volume) {
+                view.setPadding(dp(16), dp(12), dp(16), dp(12));
+            }
+            view.setBackground(Style.ghost(this, 34));
+            button = view;
+        }
+        button.setOnClickListener(v -> send(pressMessage(id)));
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(width, height);
+        if (row == transportRow && row.getChildCount() > 0) {
+            lp.leftMargin = dp(12);
+        }
+        row.addView(button, lp);
     }
 
     // A tile with an optional icon above the label.
@@ -621,64 +903,61 @@ public class MainActivity extends Activity {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
-        tile.setPadding(dp(8), dp(8), dp(8), dp(8));
-        tile.setBackground(tileBackground());
-        tile.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                send(pressMessage(id));
-            }
-        });
+        tile.setPadding(dp(12), dp(8), dp(12), dp(8));
+        tile.setBackground(Style.tile(this, Style.NEUTRAL));
+        tile.setOnClickListener(v -> send(pressMessage(id)));
+        Style.addPressEffect(tile);
 
         String icon = b.optString("icon", "");
         if (!icon.isEmpty()) {
             ImageView image = new ImageView(this);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            tile.addView(image, new LinearLayout.LayoutParams(dp(ICON_SIZE_DP), dp(ICON_SIZE_DP)));
-            loadIcon(icon, image);
+            LinearLayout.LayoutParams imageParams =
+                    new LinearLayout.LayoutParams(dp(ICON_SIZE_DP), dp(ICON_SIZE_DP));
+            imageParams.bottomMargin = dp(14);
+            tile.addView(image, imageParams);
+            loadIcon(icon, image, tile);
         }
 
-        TextView label = new TextView(this);
+        TextView label = makeText(16, Style.TEXT, Typeface.DEFAULT);
         label.setText(b.getString("label"));
-        label.setTextSize(16);
         label.setGravity(Gravity.CENTER);
-        label.setMaxLines(2);
+        label.setSingleLine(true);
         label.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        labelParams.topMargin = dp(6);
-        tile.addView(label, labelParams);
-
+        tile.addView(label, new LinearLayout.LayoutParams(MATCH, WRAP));
         return tile;
     }
 
-    private StateListDrawable tileBackground() {
-        StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_pressed}, rounded(0xFF3A3A3A));
-        states.addState(new int[]{}, rounded(0xFF262626));
-        return states;
-    }
-
-    private GradientDrawable rounded(int color) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(color);
-        drawable.setCornerRadius(dp(14));
-        return drawable;
-    }
-
     // Downloads an icon from the agent (once) and keeps it in memory.
-    private void loadIcon(final String name, final ImageView view) {
-        Bitmap cached = iconCache.get(name);
+    private void loadIcon(final String name, final ImageView image, final View tile) {
+        Icon cached = iconCache.get(name);
         if (cached != null) {
-            view.setImageBitmap(cached);
+            showIcon(cached, image, tile);
             return;
         }
+        fetchBitmap("/icons/" + name + "?", bitmap -> {
+            final Icon icon = new Icon(Images.roundedSquare(bitmap, 0.2f),
+                    Images.mainColor(bitmap, Style.NEUTRAL));
+            handler.post(() -> {
+                iconCache.put(name, icon);
+                showIcon(icon, image, tile);
+            });
+        });
+    }
+
+    private void showIcon(Icon icon, ImageView image, View tile) {
+        image.setImageBitmap(icon.bitmap);
+        tile.setBackground(Style.tile(this, icon.color));
+    }
+
+    // If the download fails nothing happens: the card and the tiles also work without images.
+    private void fetchBitmap(String path, final BitmapHandler result) {
         String host = prefs().getString("host", "").trim();
         String token = prefs().getString("token", "").trim();
         Request request;
         try {
             request = new Request.Builder()
-                    .url("http://" + host + ":8080/icons/" + name + "?token=" + token)
+                    .url("http://" + host + ":8080" + path + "token=" + token)
                     .build();
         } catch (IllegalArgumentException e) {
             return;
@@ -686,22 +965,16 @@ public class MainActivity extends Activity {
         client.newCall(request).enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                // No icon: the tile just shows its label.
             }
 
             @Override
             public void onResponse(Call call, Response response) throws IOException {
                 try {
                     if (!response.isSuccessful() || response.body() == null) return;
-                    final Bitmap bitmap = BitmapFactory.decodeStream(response.body().byteStream());
-                    if (bitmap == null) return;
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            iconCache.put(name, bitmap);
-                            view.setImageBitmap(bitmap);
-                        }
-                    });
+                    Bitmap bitmap = BitmapFactory.decodeStream(response.body().byteStream());
+                    if (bitmap != null) {
+                        result.onBitmap(bitmap);
+                    }
                 } finally {
                     if (response.body() != null) {
                         response.body().close();
@@ -727,10 +1000,11 @@ public class MainActivity extends Activity {
                 connected = false;
                 clearNowPlaying();
                 if (unauthorized) {
-                    status.setText("Wrong pairing code (long-press here to change)");
+                    setConnectionState(Style.ERROR, "Wrong pairing code: change it in the settings");
                     return; // do not retry with a wrong code
                 }
-                status.setText("Disconnected, retrying...");
+                retrying = true;
+                setConnectionState(Style.WAITING, "PC not found, retrying...");
                 handler.postDelayed(reconnectTask, RECONNECT_DELAY_MS);
             }
         });
