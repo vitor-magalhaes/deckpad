@@ -15,6 +15,9 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -172,7 +175,8 @@ class AgentTest {
         try {
             Path file = dir.resolve("house.json");
             CountDownLatch read = new CountDownLatch(1);
-            House house = new House(file, m -> {
+            Energy energy = new Energy(dir.resolve("none.json"), dir.resolve("none"), ZoneId.of("Europe/Lisbon"));
+            House house = new House(file, energy, m -> {
                 if (m.contains("\"position\":40")) read.countDown();
             });
             JsonNode info = json("{\"id\":\"blind-x\",\"name\":null,\"gen\":3,\"profile\":\"cover\"}");
@@ -191,11 +195,81 @@ class AgentTest {
 
             assertFalse(house.rename("blind-x", "  "));
             assertTrue(house.rename("blind-x", "Kitchen"));
-            JsonNode covers = json(new House(file, m -> { }).message()).path("covers");
+            JsonNode covers = json(new House(file, energy, m -> { }).message()).path("covers");
             assertEquals(1, covers.size());
             assertEquals("Kitchen", covers.get(0).path("name").asText());
         } finally {
             shelly.stop(0);
         }
+    }
+
+    private Energy energy(int billingDay) throws IOException {
+        Path config = dir.resolve("energy.json");
+        Files.writeString(config, """
+                {"meter":"M","plan":"Test","billingDay":%d,"offPeakStart":"22:00","offPeakEnd":"08:00",
+                 "peakPrice":0.2,"offPeakPrice":0.1,"powerPrice":0.5,"taxPerKwh":0.001,
+                 "audiovisualPerMonth":2.85,"feePerMonth":0.07,"vat":0.23,"reducedVat":0.06,"reducedVatKwh":200}
+                """.formatted(billingDay));
+        return new Energy(config, dir.resolve("history.json"), ZoneId.of("Europe/Lisbon"));
+    }
+
+    @Test
+    void addsEveryPartOfTheBill() throws IOException {
+        energy(1);
+        var tariff = new ObjectMapper().readValue(dir.resolve("energy.json").toFile(), Energy.Tariff.class);
+        // 300 kWh in 30 days: two thirds with 6% VAT. Power, fee and tax with 23%.
+        double expected = (200 * 0.2 + 100 * 0.1) * (1 + (2 * 0.06 + 0.23) / 3)
+                + (15 + 0.07 + 0.3) * 1.23 + 2.85 * 1.06;
+        assertEquals(expected, tariff.cost(new Energy.Usage(200, 100), 30, 30), 1e-9);
+        assertEquals((0.5 + 0.07 / 30) * 1.23 + 0.095 * 1.06, tariff.cost(new Energy.Usage(0, 0), 1, 30), 1e-9);
+    }
+
+    @Test
+    void countsEnergyWhileThePcWasOff() throws IOException {
+        Instant evening = Instant.parse("2026-12-30T20:00:00Z");
+        energy(29).record(evening, 1000, 0);
+        // Read again after a restart: 12 hours, 4 on the 30th (2 off-peak) and 8 off-peak on the 31st.
+        Energy energy = energy(29);
+        energy.record(evening.plusSeconds(12 * 3600), 13000, 0);
+        JsonNode bill = energy.bill(evening.plusSeconds(12 * 3600));
+        assertEquals(8, bill.path("todayKwh").asDouble());
+        assertEquals(12, bill.path("periodKwh").asDouble());
+        assertEquals("2026-12-29", bill.path("from").asText());
+        assertEquals("2027-01-28", bill.path("to").asText());
+        assertFalse(bill.has("forecastCost"));
+
+        // A counter that went back adds nothing.
+        energy.record(evening.plusSeconds(13 * 3600), 5, 0);
+        assertEquals(12, energy.bill(evening.plusSeconds(13 * 3600)).path("periodKwh").asDouble());
+    }
+
+    @Test
+    void forecastsTheBill() throws IOException {
+        Energy energy = energy(1);
+        Instant start = Instant.parse("2026-11-26T00:00:00Z");
+        // 24 kWh each day, evenly: 14 at the high price and 10 at the low one.
+        for (int hour = 0; hour <= 10 * 24; hour++) {
+            energy.record(start.plusSeconds(hour * 3600L), hour * 1000, 0);
+        }
+        JsonNode bill = energy.bill(start.plusSeconds(10 * 86400L)); // 6 December, 00:00
+        assertEquals(24 * 31, bill.path("forecastKwh").asDouble(), 0.01);
+        assertEquals(24, bill.path("averageKwh").asDouble(), 0.01);
+        var tariff = new ObjectMapper().readValue(dir.resolve("energy.json").toFile(), Energy.Tariff.class);
+        assertEquals(tariff.cost(new Energy.Usage(14 * 31, 10 * 31), 31, 31), bill.path("forecastCost").asDouble(), 0.01);
+    }
+
+    @Test
+    void keepsABrokenHistoryAndRejectsWrongPrices() throws IOException {
+        Files.writeString(dir.resolve("history.json"), "{\"days\":");
+        assertNull(energy(1).bill(Instant.now()));
+        assertTrue(Files.exists(dir.resolve("history.json.broken")));
+        assertNull(energy(0).meter());
+    }
+
+    @Test
+    void findsTheStartOfTheBillingPeriod() {
+        assertEquals(LocalDate.of(2026, 12, 29), Energy.periodStart(LocalDate.of(2027, 1, 28), 29));
+        assertEquals(LocalDate.of(2027, 1, 29), Energy.periodStart(LocalDate.of(2027, 1, 29), 29));
+        assertEquals(LocalDate.of(2027, 2, 28), Energy.periodStart(LocalDate.of(2027, 3, 1), 31));
     }
 }

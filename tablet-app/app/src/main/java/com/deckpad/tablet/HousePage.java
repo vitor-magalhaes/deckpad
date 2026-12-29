@@ -51,6 +51,9 @@ final class HousePage extends ScrollView {
     private final int columns;
     private final LinearLayout meterRow;
     private final Map<String, Meter> meters = new LinkedHashMap<String, Meter>();
+    private final LinearLayout bill;
+    private final TextView billTitle;
+    private final Meter[] billValues = new Meter[4];
     private final LinearLayout grid;
     private final Map<String, Card> cards = new LinkedHashMap<String, Card>();
 
@@ -84,6 +87,24 @@ final class HousePage extends ScrollView {
         meterRow = new LinearLayout(context);
         content.addView(meterRow, new LinearLayout.LayoutParams(MATCH, WRAP));
 
+        bill = new LinearLayout(context);
+        bill.setOrientation(LinearLayout.VERTICAL);
+        bill.setPadding(dp(24), dp(20), dp(24), dp(20));
+        bill.setBackground(Style.panel(context, 28));
+        bill.setVisibility(GONE);
+        billTitle = text(16, Style.TEXT_DIM, Typeface.DEFAULT_BOLD);
+        bill.addView(billTitle, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout values = new LinearLayout(context);
+        for (int i = 0; i < billValues.length; i++) {
+            values.addView(buildBillValue(i), new LinearLayout.LayoutParams(0, WRAP, 1f));
+        }
+        LinearLayout.LayoutParams valuesParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        valuesParams.topMargin = dp(16);
+        bill.addView(values, valuesParams);
+        LinearLayout.LayoutParams billParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        billParams.setMargins(dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP), dp(MARGIN_DP));
+        content.addView(bill, billParams);
+
         grid = new LinearLayout(context);
         grid.setOrientation(LinearLayout.VERTICAL);
         content.addView(grid, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -100,6 +121,8 @@ final class HousePage extends ScrollView {
         for (int i = 0; i < energy.length(); i++) {
             showMeter(meters.get(meterIds.get(i)), energy.getJSONObject(i));
         }
+
+        showBill(msg.optJSONObject("bill"));
 
         JSONArray covers = msg.getJSONArray("covers");
         List<String> ids = idsOf(covers);
@@ -126,6 +149,7 @@ final class HousePage extends ScrollView {
         for (Meter meter : meters.values()) {
             showMeter(meter, null);
         }
+        bill.setAlpha(0.35f);
         for (Card card : cards.values()) {
             showCover(card, null);
         }
@@ -184,6 +208,57 @@ final class HousePage extends ScrollView {
         meter.value.setText(formatPower(watts));
         meter.value.setTextColor(watts < 0 ? Style.OK : Style.TEXT);
         meter.text.setText(watts < 0 ? "Producing" : watts > 0 ? "Consuming" : "In balance");
+    }
+
+    private View buildBillValue(int index) {
+        Meter value = new Meter();
+        billValues[index] = value;
+        value.name = text(15, Style.TEXT_DIM, Typeface.DEFAULT);
+        value.name.setText(new String[]{"Today", "So far", "Forecast", "Average per day"}[index]);
+        value.value = text(32, index == 2 ? Style.ACCENT : Style.TEXT, Style.LIGHT);
+        value.value.setSingleLine(true);
+        value.text = text(14, Style.TEXT_DIM, Typeface.DEFAULT);
+        LinearLayout view = new LinearLayout(getContext());
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.addView(value.name);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(WRAP, WRAP);
+        params.setMargins(0, dp(6), 0, dp(6));
+        view.addView(value.value, params);
+        view.addView(value.text);
+        return view;
+    }
+
+    private void showBill(JSONObject data) {
+        bill.setVisibility(data == null ? GONE : VISIBLE);
+        if (data == null) {
+            return;
+        }
+        bill.setAlpha(1f);
+        billTitle.setText("Estimated bill  \u00b7  " + formatDate(data.optString("from")) + " to "
+                + formatDate(data.optString("to")) + "  \u00b7  " + data.optString("plan"));
+        String[] keys = {"today", "period", "forecast", "average"};
+        for (int i = 0; i < keys.length; i++) {
+            boolean known = data.has(keys[i] + "Cost");
+            billValues[i].value.setText(known ? formatEuros(data.optDouble(keys[i] + "Cost")) : "--");
+            String kwh = String.format(Locale.ROOT, "%.1f kWh", data.optDouble(keys[i] + "Kwh"));
+            if (i == 3 && data.has("kwhCost")) {
+                kwh += String.format(Locale.ROOT, "  \u00b7  \u20ac%.3f/kWh", data.optDouble("kwhCost"));
+            }
+            billValues[i].text.setText(known ? kwh : "After 3 days");
+        }
+    }
+
+    static String formatEuros(double value) {
+        return String.format(Locale.ROOT, "\u20ac%.2f", value);
+    }
+
+    /** "2026-12-29" as "29 Dec". */
+    static String formatDate(String date) {
+        String[] months = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        if (!date.matches("\\d{4}-(0[1-9]|1[0-2])-\\d{2}")) {
+            return date;
+        }
+        return Integer.parseInt(date.substring(8)) + " " + months[Integer.parseInt(date.substring(5, 7)) - 1];
     }
 
     static String formatPower(int watts) {

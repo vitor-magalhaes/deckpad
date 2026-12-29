@@ -25,6 +25,7 @@ no cloud.
 
 - **Blinds:** open, stop, close or set a position on Shelly 2PM devices
 - **Energy:** live power from Shelly EM meters, including when the house produces more than it uses
+- **Electricity bill:** estimated cost today, so far and at the end of the billing period, with a two-price tariff
 - Devices are found automatically and controlled directly over the local network
 
 ### Everywhere
@@ -57,7 +58,8 @@ flowchart LR
 
 - The tablet never sends commands, only the id of a button or device and, for blinds, one of four fixed actions.
   What a button does lives in `buttons.json` on the PC.
-- The agent only measures and asks for updates while a tablet is connected.
+- The agent only measures and asks for updates while a tablet is connected. The exception is the meter used for the
+  bill, which is read once a minute.
 - Everything goes through the PC, so the panel works while the PC is on.
 
 The reasons behind these choices are in [`docs/decisions`](docs/decisions).
@@ -114,6 +116,8 @@ Everything is in `%APPDATA%\DeckPad`:
 | `buttons.json` | the buttons of the Home and Apps pages                    |
 | `icons\`       | one PNG for each button, named after its id               |
 | `house.json`   | names and addresses of the Shelly devices (made by the agent) |
+| `energy.json`  | the electricity tariff (optional)                         |
+| `energy-history.json` | electricity bought and returned, by half hour (made by the agent) |
 | `token.txt`    | the pairing code                                          |
 
 ### Buttons
@@ -171,6 +175,36 @@ is not needed on the PC, and neither is an account.
 - Names and addresses are kept in `%APPDATA%\DeckPad\house.json`. If the house has a second router, add its network
   there and restart the agent: `"networks": ["192.168.1"]`.
 
+### Electricity bill
+
+Create `%APPDATA%\DeckPad\energy.json` and restart the agent. `meter` is the id, in `house.json`, of the Shelly EM
+between the house and the grid. This example has the Endesa Digital two-price tariff for 4.6 kVA in Portugal (2026):
+
+```json
+{
+  "meter": "AABBCCDDEEFF",
+  "plan": "Endesa Digital",
+  "billingDay": 29,
+  "offPeakStart": "22:00",
+  "offPeakEnd": "08:00",
+  "peakPrice": 0.174177,
+  "offPeakPrice": 0.119112,
+  "powerPrice": 0.4076,
+  "taxPerKwh": 0.001,
+  "audiovisualPerMonth": 2.85,
+  "feePerMonth": 0.07,
+  "vat": 0.23,
+  "reducedVat": 0.06,
+  "reducedVatKwh": 200
+}
+```
+
+- Prices are without VAT: per kWh, and `powerPrice` per day. The reduced VAT applies to the first `reducedVatKwh`
+  of each 30 days.
+- The same hours are used every day, as in the Portuguese daily cycle. The weekly cycle is not supported.
+- The forecast needs 3 complete days. It uses the average of the last 30.
+- It is an estimate. The reasons are in [decision 009](docs/decisions/009-electricity-bill-from-meter-counters.md).
+
 ## Security
 
 - Every connection, and every icon or cover request, must present the pairing code.
@@ -195,11 +229,11 @@ is not needed on the PC, and neither is an account.
 - [x] Pairing code, automatic discovery, live reload
 - [x] System tray icon, standalone `.exe`, start with Windows
 - [x] Shelly blinds and energy meters
+- [x] Electricity bill estimate
 
 **Next**
 
 - [ ] Doorbell alert with a picture
-- [ ] Security cameras
 - [ ] Electric car battery and charging state
 - [ ] Dim the screen at night
 

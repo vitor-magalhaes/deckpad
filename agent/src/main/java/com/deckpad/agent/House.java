@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,7 @@ public class House {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int POLL_SECONDS = 3;
+    private static final int BILL_SECONDS = 60;
     private static final int SCAN_MINUTES = 10;
     private static final int SCAN_BATCH = 64;
     private static final int MAX_FAILURES = 3;
@@ -62,6 +64,7 @@ public class House {
             .connectTimeout(TIMEOUT)
             .build();
     private final Path file;
+    private final Energy energy;
     private final Consumer<String> broadcast;
     private final List<Device> devices = new ArrayList<>();
     private final List<String> networks = new ArrayList<>();
@@ -69,8 +72,9 @@ public class House {
     private final Map<String, Boolean> polling = new ConcurrentHashMap<>();
     private String lastMessage = "";
 
-    public House(Path file, Consumer<String> broadcast) {
+    public House(Path file, Energy energy, Consumer<String> broadcast) {
         this.file = file;
+        this.energy = energy;
         this.broadcast = broadcast;
         try {
             if (Files.exists(file)) {
@@ -93,7 +97,7 @@ public class House {
         }
     }
 
-    /** Nothing is asked to the devices while no tablet is connected. */
+    /** Without a tablet connected, only the meter used for the bill is read, once a minute. */
     public void start(BooleanSupplier hasClients) {
         var timer = Executors.newScheduledThreadPool(2, r -> {
             Thread t = new Thread(r, "house");
@@ -105,6 +109,12 @@ public class House {
                 quietly(() -> snapshot().forEach(this::poll));
             }
         }, 1, POLL_SECONDS, TimeUnit.SECONDS);
+        timer.scheduleWithFixedDelay(() -> quietly(() -> {
+            Device meter = energy.meter() == null ? null : find(energy.meter());
+            if (meter != null) {
+                poll(meter);
+            }
+        }), 2, BILL_SECONDS, TimeUnit.SECONDS);
         // The first search always runs. Some devices answer late, so it is repeated soon after.
         timer.schedule(() -> quietly(this::scan), 1, TimeUnit.SECONDS);
         timer.schedule(() -> quietly(this::scan), 45, TimeUnit.SECONDS);
@@ -206,8 +216,19 @@ public class House {
             states.compute(device.id(), (id, old) -> error == null
                     ? new State(body, 0)
                     : new State(old == null ? null : old.data(), old == null ? MAX_FAILURES : old.failures() + 1));
+            if (error == null && device.id().equals(energy.meter())) {
+                record(body);
+            }
             publish();
         });
+    }
+
+    private void record(JsonNode data) {
+        JsonNode bought = data.path("total");
+        JsonNode returned = data.path("total_returned");
+        if (data.path("is_valid").asBoolean() && bought.isNumber() && returned.isNumber()) {
+            energy.record(Instant.now(), bought.asDouble(), returned.asDouble());
+        }
     }
 
     private synchronized void publish() {
@@ -227,12 +248,12 @@ public class House {
             State state = states.get(d.id());
             boolean online = state != null && state.online();
             if (ENERGY.equals(d.kind())) {
-                ObjectNode energy = meters.addObject();
-                energy.put("id", d.id());
-                energy.put("name", d.name());
+                ObjectNode meter = meters.addObject();
+                meter.put("id", d.id());
+                meter.put("name", d.name());
                 // Positive: taken from the grid. Negative: more is produced than used.
                 if (online && state.data().path("is_valid").asBoolean() && state.data().path("power").isNumber()) {
-                    energy.put("power", Math.round(state.data().path("power").asDouble()));
+                    meter.put("power", Math.round(state.data().path("power").asDouble()));
                 }
             } else {
                 ObjectNode cover = covers.addObject();
@@ -249,6 +270,10 @@ public class House {
                     }
                 }
             }
+        }
+        ObjectNode bill = energy.bill(Instant.now());
+        if (bill != null) {
+            msg.set("bill", bill);
         }
         return msg.toString();
     }

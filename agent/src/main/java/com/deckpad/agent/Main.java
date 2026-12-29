@@ -9,6 +9,7 @@ import io.javalin.websocket.WsContext;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,7 +45,9 @@ public class Main {
         NowPlaying nowPlaying = new NowPlaying(dataDir, Main::broadcast);
         Runtime.getRuntime().addShutdownHook(new Thread(nowPlaying::shutdown));
 
-        House house = new House(dataDir.resolve("house.json"), Main::broadcast);
+        Energy energy = new Energy(dataDir.resolve("energy.json"), dataDir.resolve("energy-history.json"),
+                ZoneId.systemDefault());
+        House house = new House(dataDir.resolve("house.json"), energy, Main::broadcast);
 
         Javalin app = Javalin.create();
 
