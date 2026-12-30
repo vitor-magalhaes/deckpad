@@ -1,6 +1,7 @@
 package com.deckpad.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -83,6 +84,7 @@ public class Energy {
     private static final int MAX_GAP_DAYS = 400;
     private static final int AVERAGE_DAYS = 30;
     private static final int MIN_AVERAGE_DAYS = 3;
+    private static final int CHART_DAYS = 30;
 
     private final Path file;
     private final ZoneId zone;
@@ -275,6 +277,34 @@ public class Energy {
             }
         }
         return msg;
+    }
+
+    /** What was used on each of the last days, for the chart, or null when there is nothing to show. */
+    public synchronized ArrayNode days(Instant now) {
+        if (tariff == null || history.last() == null) {
+            return null;
+        }
+        LocalDate today = LocalDate.ofInstant(now, zone);
+        ArrayNode list = MAPPER.createArrayNode();
+        for (LocalDate date = today.minusDays(CHART_DAYS - 1); !date.isAfter(today); date = date.plusDays(1)) {
+            ObjectNode day = list.addObject().put("date", date.toString());
+            Day saved = history.days().get(date.toString());
+            if (saved == null) {
+                continue; // nothing is known, which is not the same as zero
+            }
+            double returned = 0;
+            for (Double wh : saved.returned()) {
+                returned += wh == null ? 0 : wh / 1000;
+            }
+            Usage usage = usage(date, date.plusDays(1));
+            LocalDate start = periodStart(date, tariff.billingDay());
+            LocalDate end = billingDate(YearMonth.from(start).plusMonths(1), tariff.billingDay());
+            day.put("peak", round(usage.peak));
+            day.put("offPeak", round(usage.offPeak));
+            day.put("returned", round(returned));
+            day.put("cost", round(tariff.cost(usage, 1, ChronoUnit.DAYS.between(start, end))));
+        }
+        return list;
     }
 
     private static double round(double value) {

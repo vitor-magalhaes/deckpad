@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -125,6 +126,21 @@ public class Climate {
                 }
             }
         }, worker);
+    }
+
+    /** Turns everything off, also what seems to be off already. Gives the names of those that did not accept it. */
+    public CompletableFuture<List<String>> allOff() {
+        if (settings == null) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+        List<JsonNode> all = units;
+        if (all.isEmpty()) {
+            return CompletableFuture.completedFuture(List.of("Air conditioners"));
+        }
+        List<CompletableFuture<String>> answers = all.stream().map(u -> command(u.path("id").asText(), "off", "")
+                .thenApply(ok -> ok ? null : u.path("name").asText())).toList();
+        return CompletableFuture.allOf(answers.toArray(CompletableFuture[]::new))
+                .thenApply(v -> answers.stream().map(CompletableFuture::join).filter(Objects::nonNull).toList());
     }
 
     /** Null for anything that the unit does not support. */

@@ -120,6 +120,7 @@ Everything is in `%APPDATA%\DeckPad`:
 | `energy-history.json` | electricity bought and returned, by half hour (made by the agent) |
 | `rooms.json`   | the drawing of the house (optional)                       |
 | `smartthings.json` | where the SmartThings tool is (optional)              |
+| `weather.json` | the place of the weather forecast (optional)               |
 | `token.txt`    | the pairing code                                          |
 
 ### Buttons
@@ -173,6 +174,7 @@ is not needed on the PC, and neither is an account.
 
 - Supported: Shelly 2PM (Plus and Gen3) in cover mode, and Shelly EM (first channel). Devices with a password are ignored.
 - Hold a card to give it a name.
+- A meter that never counted any energy is hidden. Values below 10 W are shown as zero.
 - On an energy meter, a negative value means that more is produced than used.
 - Names and addresses are kept in `%APPDATA%\DeckPad\house.json`. If the house has a second router, add its network
   there and restart the agent: `"networks": ["192.168.1"]`.
@@ -205,6 +207,23 @@ The agent uses the official SmartThings command line tool (it needs Node.js), wh
 4. In `rooms.json`, add `"climate": "<device id>"` to each room with an air conditioner and restart the agent.
 
 Touch the air conditioner of a room to control it. If the login ends, the page opens again and the tablet says so.
+
+### Whole house
+
+Below the house there are three buttons. They ask for a second tap, and the tablet says which devices did not answer.
+
+- **Good morning** opens every blind.
+- **Good night** closes every blind. The air conditioners stay as they are.
+- **Leave home** closes every blind and turns off every air conditioner.
+
+### Weather
+
+Create `%APPDATA%\DeckPad\weather.json` and restart the agent. The forecast comes from [Open-Meteo](https://open-meteo.com),
+which needs no account. Only the position is sent, rounded to about 10 km. Touch the weather to see the next hours and days.
+
+```json
+{ "place": "Porto", "latitude": 41.2, "longitude": -8.6 }
+```
 
 ### Electricity bill
 

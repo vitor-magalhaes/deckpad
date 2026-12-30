@@ -193,6 +193,9 @@ class AgentTest {
             assertFalse(house.command("other", "open", 0).get());
             assertEquals(before, requests.size());
 
+            assertEquals(List.of(), house.commandAll("close").get(10, TimeUnit.SECONDS));
+            assertTrue(requests.contains("/rpc/Cover.Close?id=0"));
+
             assertFalse(house.rename("blind-x", "  "));
             assertTrue(house.rename("blind-x", "Kitchen"));
             Files.writeString(file.resolveSibling("rooms.json"),
@@ -244,10 +247,36 @@ class AgentTest {
         assertFalse(climate.command("ac-1", "target", "35").get());
         assertFalse(climate.command("ac-1", "mode", "wash").get());
         assertFalse(climate.command("other", "on", "").get());
+        assertEquals(List.of(), climate.allOff().get(20, TimeUnit.SECONDS));
         List<String> asked = Files.readAllLines(dir.resolve("log.txt"));
-        assertEquals(2, asked.size());
+        assertEquals(3, asked.size());
+        assertTrue(asked.get(2).contains("\"off\""), asked.get(2));
         assertTrue(asked.get(0).contains("\"setCoolingSetpoint\",\"arguments\":[22]"), asked.get(0));
         assertTrue(asked.get(1).contains("\"setAirConditionerMode\",\"arguments\":[\"cool\"]"), asked.get(1));
+    }
+
+    @Test
+    void hidesMetersWithNothingConnected() throws IOException {
+        assertTrue(House.isUnused(json("{\"power\":-1.98,\"total\":0.0,\"total_returned\":0.0}")));
+        assertFalse(House.isUnused(json("{\"power\":0,\"total\":12.5,\"total_returned\":0.0}")));
+        assertFalse(House.isUnused(json("{\"power\":350,\"total\":0.0,\"total_returned\":0.0}")));
+    }
+
+    @Test
+    void readsTheWeather() throws IOException {
+        assertTrue(Weather.uri(41.1579, -8.6291).toString().contains("latitude=41.2&longitude=-8.6&"));
+        JsonNode weather = Weather.parse(json("""
+                {"current":{"time":"2026-12-30T19:15","temperature_2m":11.6,"weather_code":61,"is_day":0},
+                 "hourly":{"time":["2026-12-30T19:00","2026-12-30T20:00","2026-12-30T21:00","2026-12-30T22:00","2026-12-30T23:00"],
+                  "temperature_2m":[12,11,10,9,8.5],"weather_code":[61,3,3,3,0],"precipitation_probability":[80,60,40,20,5],"is_day":[0,0,0,0,0]},
+                 "daily":{"time":["2026-12-30"],"weather_code":[61],"temperature_2m_max":[14.4],"temperature_2m_min":[7.8],
+                  "precipitation_probability_max":[90]}}"""), "Here");
+        assertEquals(12, weather.path("temperature").asInt());
+        assertFalse(weather.path("day").asBoolean());
+        assertEquals("20:00", weather.path("hours").get(0).path("time").asText());
+        assertEquals("23:00", weather.path("hours").get(1).path("time").asText());
+        assertEquals(8, weather.path("days").get(0).path("min").asInt());
+        assertThrows(IOException.class, () -> Weather.parse(json("{}"), null));
     }
 
     private Energy energy(int billingDay) throws IOException {
@@ -281,6 +310,13 @@ class AgentTest {
         JsonNode bill = energy.bill(evening.plusSeconds(12 * 3600));
         assertEquals(8, bill.path("todayKwh").asDouble());
         assertEquals(12, bill.path("periodKwh").asDouble());
+        JsonNode days = energy.days(evening.plusSeconds(12 * 3600));
+        assertEquals(30, days.size());
+        assertFalse(days.get(0).has("peak")); // unknown, not zero
+        assertEquals(2, days.get(28).path("peak").asDouble());
+        assertEquals(2, days.get(28).path("offPeak").asDouble());
+        assertEquals(8, days.get(29).path("offPeak").asDouble());
+        assertEquals(bill.path("todayCost"), days.get(29).path("cost"));
         assertEquals("2026-12-29", bill.path("from").asText());
         assertEquals("2027-01-28", bill.path("to").asText());
         assertFalse(bill.has("forecastCost"));

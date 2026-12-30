@@ -113,12 +113,16 @@ public class MainActivity extends Activity {
     private RailButton railHome;
     private RailButton railApps;
     private RailButton railHouse;
+    private RailButton railEnergy;
     private TextClock railClock;
     private View statusDot;
     private TextView notice;
     private View homePage;
     private View appsPage;
     private HousePage housePage;
+    private EnergyPage energyPage;
+    private WeatherView homeWeather;
+    private JSONObject weather;
     private View currentPage;
     private LinearLayout transportRow;
     private LinearLayout volumeRow;
@@ -188,12 +192,15 @@ public class MainActivity extends Activity {
         homePage = buildHomePage();
         appsPage = buildAppsPage();
         housePage = new HousePage(this, screenWidthDp - RAIL_DP, this::sendNow);
+        housePage.setWeatherListener(v -> showWeather());
+        energyPage = new EnergyPage(this, this::sendNow);
         currentPage = homePage;
 
         FrameLayout pages = new FrameLayout(this);
         pages.addView(homePage, new FrameLayout.LayoutParams(MATCH, MATCH));
         pages.addView(appsPage, new FrameLayout.LayoutParams(MATCH, MATCH));
         pages.addView(housePage, new FrameLayout.LayoutParams(MATCH, MATCH));
+        pages.addView(energyPage, new FrameLayout.LayoutParams(MATCH, MATCH));
         FrameLayout.LayoutParams noticeParams = new FrameLayout.LayoutParams(
                 WRAP, WRAP, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         noticeParams.topMargin = dp(20);
@@ -210,6 +217,7 @@ public class MainActivity extends Activity {
 
         appsPage.setVisibility(View.GONE);
         housePage.setVisibility(View.GONE);
+        energyPage.setVisibility(View.GONE);
         styleRail();
         clearNowPlaying();
         handler.post(progressTick);
@@ -260,9 +268,13 @@ public class MainActivity extends Activity {
         railHouse = makeRailButton(Glyph.Kind.BLINDS, "House");
         railHouse.view.setOnClickListener(v -> showPage(housePage));
         railHouse.view.setVisibility(View.GONE); // until the agent finds something to control
+        railEnergy = makeRailButton(Glyph.Kind.BOLT, "Energy");
+        railEnergy.view.setOnClickListener(v -> showPage(energyPage));
+        railEnergy.view.setVisibility(View.GONE);
         addRailButton(rail, railHome.view);
         addRailButton(rail, railApps.view);
         addRailButton(rail, railHouse.view);
+        addRailButton(rail, railEnergy.view);
         rail.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1f));
 
         // Settings, with a dot that shows the state of the connection.
@@ -306,6 +318,7 @@ public class MainActivity extends Activity {
         styleRailButton(railHome, currentPage == homePage);
         styleRailButton(railApps, currentPage == appsPage);
         styleRailButton(railHouse, currentPage == housePage);
+        styleRailButton(railEnergy, currentPage == energyPage);
     }
 
     private void styleRailButton(RailButton button, boolean active) {
@@ -317,7 +330,7 @@ public class MainActivity extends Activity {
 
     // Pages are stacked in the order of the rail, so they slide in from that side.
     private int pageIndex(View page) {
-        return page == homePage ? 0 : page == appsPage ? 1 : 2;
+        return page == homePage ? 0 : page == appsPage ? 1 : page == housePage ? 2 : 3;
     }
 
     private void showPage(View page) {
@@ -345,6 +358,7 @@ public class MainActivity extends Activity {
         notice.setVisibility(View.GONE);
         notice.setOnClickListener(v -> {
             if (!connected) connect();
+            else hideNotice();
         });
         notice.setOnLongClickListener(v -> {
             showSettings();
@@ -423,6 +437,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams dateParams = new LinearLayout.LayoutParams(WRAP, WRAP);
         dateParams.leftMargin = dp(6);
         time.addView(date, dateParams);
+        homeWeather = new WeatherView(this, small ? 16 : 22);
+        homeWeather.setVisibility(View.GONE);
+        homeWeather.setOnClickListener(v -> showWeather());
+        LinearLayout.LayoutParams weatherParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+        weatherParams.leftMargin = dp(6);
+        weatherParams.topMargin = dp(small ? 8 : 14);
+        time.addView(homeWeather, weatherParams);
 
         // PC stats next to the clock, or below it in portrait.
         boolean portrait = screenHeightDp > screenWidthDp;
@@ -450,6 +471,19 @@ public class MainActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(home, new FrameLayout.LayoutParams(MATCH, WRAP));
         return scroll;
+    }
+
+    private void updateWeather(JSONObject msg) {
+        weather = msg;
+        homeWeather.setVisibility(msg == null ? View.GONE : View.VISIBLE);
+        if (msg != null) {
+            homeWeather.show(msg);
+            housePage.updateWeather(msg);
+        }
+    }
+
+    private void showWeather() {
+        if (weather != null) new WeatherDialog(this, weather).show();
     }
 
     private View buildStats(boolean small) {
@@ -824,6 +858,17 @@ public class MainActivity extends Activity {
                 boolean any = housePage.update(msg);
                 railHouse.view.setVisibility(any ? View.VISIBLE : View.GONE);
                 if (!any && currentPage == housePage) showPage(homePage);
+                boolean energy = energyPage.update(msg);
+                railEnergy.view.setVisibility(energy ? View.VISIBLE : View.GONE);
+                if (!energy && currentPage == energyPage) showPage(homePage);
+            } else if ("energy".equals(type)) {
+                energyPage.updateDays(msg);
+            } else if ("weather".equals(type)) {
+                updateWeather(msg);
+            } else if ("scene".equals(type)) {
+                // A failure stays until it is touched: somebody may be leaving the house.
+                JSONArray failed = msg.optJSONArray("failed");
+                showNotice(HousePage.sceneResult(msg), failed == null || failed.length() == 0);
             } else if ("climate".equals(type)) {
                 housePage.updateClimate(msg);
             } else if ("notice".equals(type)) {
@@ -836,6 +881,7 @@ public class MainActivity extends Activity {
                     housePage.commandFailed(id);
                     String label = labels.get(id);
                     if (label == null) label = housePage.nameOf(id);
+                    if (label == null) label = energyPage.nameOf(id);
                     showNotice("Action failed: " + (label != null ? label : id), true);
                 }
             }
@@ -1230,6 +1276,8 @@ public class MainActivity extends Activity {
                 }
                 statsRow.setVisibility(View.GONE);
                 housePage.setOffline();
+                energyPage.setOffline();
+                updateWeather(null);
                 if (!retrying) {
                     setConnectionState(Style.WAITING, "Looking for the PC...");
                 }

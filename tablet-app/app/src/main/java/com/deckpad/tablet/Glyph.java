@@ -15,7 +15,7 @@ import android.graphics.drawable.Drawable;
 final class Glyph extends Drawable {
 
     enum Kind { HOME, APPS, SETTINGS, PLAY, PAUSE, STOP, PREVIOUS, NEXT, VOLUME_DOWN, VOLUME_UP, MUTE, NOTE,
-        MICROPHONE_OFF, CAMERA, MOON, LOCK, KEYBOARD, BLINDS, UP, DOWN }
+        MICROPHONE_OFF, CAMERA, MOON, LOCK, KEYBOARD, BLINDS, UP, DOWN, SUN, EXIT, BOLT }
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -168,6 +168,25 @@ final class Glyph extends Drawable {
                 segment(canvas, 6, 13.4f, 18, 13.4f);
                 segment(canvas, 6, 17.6f, 18, 17.6f);
                 segment(canvas, 12, 17.6f, 12, 20.5f);
+                break;
+            case SUN:
+                dot(canvas, 12, 12, 3.6f);
+                for (int i = 0; i < 8; i++) {
+                    float x = (float) Math.cos(i * Math.PI / 4);
+                    float y = (float) Math.sin(i * Math.PI / 4);
+                    segment(canvas, 12 + 6.8f * x, 12 + 6.8f * y, 12 + 8.6f * x, 12 + 8.6f * y);
+                }
+                break;
+            case EXIT:
+                segment(canvas, 4.5f, 4.5f, 4.5f, 19.5f);
+                segment(canvas, 4.5f, 4.5f, 11.5f, 4.5f);
+                segment(canvas, 4.5f, 19.5f, 11.5f, 19.5f);
+                segment(canvas, 9.5f, 12, 19.5f, 12);
+                segment(canvas, 16, 8.5f, 19.5f, 12);
+                segment(canvas, 16, 15.5f, 19.5f, 12);
+                break;
+            case BOLT:
+                polygon(canvas, 13.5f, 3.5f, 6, 13.2f, 11.2f, 13.2f, 10.3f, 20.5f, 18, 10.5f, 12.7f, 10.5f);
                 break;
             case UP:
                 segment(canvas, 5.5f, 15, 12, 8.5f);

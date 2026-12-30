@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -61,6 +62,8 @@ public class House {
     private static final int SCAN_BATCH = 64;
     private static final int MAX_FAILURES = 3;
     private static final int MAX_NAME = 30;
+    /** Meters show a few watts even when nothing goes through them. */
+    private static final int NOISE_WATTS = 10;
     private static final Duration TIMEOUT = Duration.ofSeconds(4);
 
     // Never through a proxy, and redirects are not followed: everything stays on the local network.
@@ -78,6 +81,7 @@ public class House {
     private final Map<String, Boolean> polling = new ConcurrentHashMap<>();
     private final List<List<Room>> floors;
     private String lastMessage = "";
+    private volatile String lastEnergy = "";
 
     public House(Path file, Energy energy, Consumer<String> broadcast) {
         this.file = file;
@@ -187,6 +191,14 @@ public class House {
         });
     }
 
+    /** The same command for every blind, now. Gives the names of those that did not accept it. */
+    public CompletableFuture<List<String>> commandAll(String command) {
+        List<CompletableFuture<String>> answers = snapshot().stream().filter(d -> COVER.equals(d.kind()))
+                .map(d -> command(d.id(), command, -1).thenApply(ok -> ok ? null : d.name())).toList();
+        return CompletableFuture.allOf(answers.toArray(CompletableFuture[]::new))
+                .thenApply(v -> answers.stream().map(CompletableFuture::join).filter(Objects::nonNull).toList());
+    }
+
     static String commandPath(String command, int position) {
         return switch (String.valueOf(command)) {
             case "open" -> "/rpc/Cover.Open?id=0";
@@ -254,7 +266,18 @@ public class House {
         JsonNode returned = data.path("total_returned");
         if (data.path("is_valid").asBoolean() && bought.isNumber() && returned.isNumber()) {
             energy.record(Instant.now(), bought.asDouble(), returned.asDouble());
+            String message = energyMessage();
+            if (message != null && !message.equals(lastEnergy)) {
+                lastEnergy = message;
+                broadcast.accept(message);
+            }
         }
+    }
+
+    /** The days of the chart, or null without a tariff. */
+    public String energyMessage() {
+        ArrayNode days = energy.days(Instant.now());
+        return days == null ? null : MAPPER.createObjectNode().put("type", "energy").set("days", days).toString();
     }
 
     private synchronized void publish() {
@@ -274,12 +297,16 @@ public class House {
             State state = states.get(d.id());
             boolean online = state != null && state.online();
             if (ENERGY.equals(d.kind())) {
+                if (online && isUnused(state.data())) {
+                    continue;
+                }
                 ObjectNode meter = meters.addObject();
                 meter.put("id", d.id());
                 meter.put("name", d.name());
                 // Positive: taken from the grid. Negative: more is produced than used.
                 if (online && state.data().path("is_valid").asBoolean() && state.data().path("power").isNumber()) {
-                    meter.put("power", Math.round(state.data().path("power").asDouble()));
+                    long power = Math.round(state.data().path("power").asDouble());
+                    meter.put("power", Math.abs(power) < NOISE_WATTS ? 0 : power);
                 }
             } else {
                 ObjectNode cover = covers.addObject();
@@ -307,6 +334,13 @@ public class House {
         return msg.toString();
     }
 
+    /** A meter with nothing connected: it never counted any energy. */
+    static boolean isUnused(JsonNode data) {
+        return data.path("total").isNumber() && data.path("total").asDouble() == 0
+                && data.path("total_returned").asDouble() == 0
+                && Math.abs(data.path("power").asDouble()) < NOISE_WATTS;
+    }
+
     private CompletableFuture<JsonNode> get(String host, String path) {
         HttpRequest request;
         try {
@@ -329,6 +363,10 @@ public class House {
     // ---- Search ----
 
     private void scan() {
+        // For tests with fake devices: the real ones must never receive a command.
+        if (Boolean.getBoolean("deckpad.noscan")) {
+            return;
+        }
         String own = localAddress();
         if (own != null) {
             scan(own.substring(0, own.lastIndexOf('.')), own);

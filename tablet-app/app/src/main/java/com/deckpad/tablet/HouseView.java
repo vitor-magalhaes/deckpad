@@ -7,7 +7,11 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.view.MotionEvent;
 import android.widget.LinearLayout;
+
+import org.json.JSONObject;
 
 import java.util.Calendar;
 import java.util.Random;
@@ -23,7 +27,10 @@ final class HouseView extends LinearLayout {
     private final Path clip = new Path();
     private final Path path = new Path();
     private final RectF box = new RectF();
+    // From the weather, or guessed from the hour while there is none.
+    private static Boolean dark;
     private boolean night = isNight();
+    private JSONObject weather;
 
     HouseView(Context context) {
         super(context);
@@ -34,6 +41,7 @@ final class HouseView extends LinearLayout {
 
     /** Good enough for a drawing: days are shorter from November to February. */
     static boolean isNight() {
+        if (dark != null) return dark;
         Calendar now = Calendar.getInstance();
         int month = now.get(Calendar.MONTH);
         int hour = now.get(Calendar.HOUR_OF_DAY);
@@ -44,6 +52,23 @@ final class HouseView extends LinearLayout {
     static LinearGradient sky(boolean night, float bottom) {
         return new LinearGradient(0, 0, 0, bottom, night ? 0xFF11152E : 0xFF3A72AE, night ? 0xFF343B70 : 0xFF9CC8E8,
                 Shader.TileMode.CLAMP);
+    }
+
+    /** Null when it is not known. */
+    void setWeather(JSONObject weather) {
+        this.weather = weather;
+        dark = weather == null ? null : (Boolean) !weather.optBoolean("day", true);
+        night = isNight();
+        invalidate();
+    }
+
+    // Only the sky opens the forecast: the rooms have their own buttons.
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (weather == null || event.getAction() == MotionEvent.ACTION_DOWN && event.getY() > Style.dp(getContext(), ROOF)) {
+            return false;
+        }
+        return super.onTouchEvent(event);
     }
 
     void refresh() {
@@ -70,11 +95,32 @@ final class HouseView extends LinearLayout {
         paint.setShader(sky(night, h));
         canvas.drawRect(box, paint);
         paint.setShader(null);
-        if (night) {
+        Weather.Kind kind = weather == null ? Weather.Kind.PARTLY : Weather.kindOf(weather.optInt("code"));
+        boolean covered = kind != Weather.Kind.CLEAR && kind != Weather.Kind.PARTLY;
+        if (covered) {
+            paint.setColor(night ? 0x702A2D38 : 0xA0808A98);
+            canvas.drawRect(box, paint);
+        } else if (night) {
             drawNight(canvas, w);
         } else {
-            drawDay(canvas, w);
+            paint.setColor(0x30FFE9A0);
+            canvas.drawCircle(w - 52, 48, 40, paint);
+            paint.setColor(0xFFFFD970);
+            canvas.drawCircle(w - 52, 48, 24, paint);
         }
+        if (kind != Weather.Kind.CLEAR && (weather != null || !night)) {
+            int cloud = covered ? night ? 0xFF565C70 : 0xFFD3DAE3 : night ? 0xFF7C84A6 : 0xFFE4EFF8;
+            drawCloud(canvas, cloud, 36, 170, 0.8f);
+            drawCloud(canvas, cloud, w - 36, 190, 0.8f);
+            if (covered) {
+                drawCloud(canvas, cloud, w - 60, 52, 1.2f);
+                drawCloud(canvas, cloud, w - 30, 110, 0.9f);
+                drawCloud(canvas, cloud, 28, 110, 0.9f);
+                drawCloud(canvas, cloud, w * 0.34f, 26, 0.8f);
+                drawCloud(canvas, cloud, w * 0.6f, 24, 0.9f);
+            }
+        }
+        drawFalling(canvas, kind, w, h);
 
         float ground = h - GROUND;
         drawHill(canvas, night ? 0xFF1D2B40 : 0xFF6FA083, w, h, ground - 90, ground - 150);
@@ -89,6 +135,7 @@ final class HouseView extends LinearLayout {
         drawBush(canvas, 62, ground + 6);
         drawBush(canvas, w - 14, ground + 8);
         drawRoof(canvas, w);
+        drawTemperature(canvas);
         // Outer walls, a little wider than the rooms.
         paint.setColor(0xFFD9CDBB);
         canvas.drawRect(SIDE - 6, ROOF, w - SIDE + 6, ground, paint);
@@ -113,17 +160,56 @@ final class HouseView extends LinearLayout {
         canvas.drawCircle(w - 46, 38, 2.5f, paint);
     }
 
-    private void drawDay(Canvas canvas, float w) {
-        paint.setColor(0x30FFE9A0);
-        canvas.drawCircle(w - 52, 48, 40, paint);
-        paint.setColor(0xFFFFD970);
-        canvas.drawCircle(w - 52, 48, 24, paint);
-        drawCloud(canvas, 58, 60, 1f);
-        drawCloud(canvas, w - 36, 190, 0.8f);
+    /** Rain, snow or lightning. */
+    private void drawFalling(Canvas canvas, Weather.Kind kind, float w, float h) {
+        boolean snow = kind == Weather.Kind.SNOW;
+        if (!snow && kind != Weather.Kind.RAIN && kind != Weather.Kind.DRIZZLE && kind != Weather.Kind.STORM) {
+            return;
+        }
+        Random random = new Random(3);
+        paint.setColor(snow ? 0xE0FFFFFF : 0x99BFD9F5);
+        paint.setStrokeWidth(1.6f);
+        int drops = kind == Weather.Kind.DRIZZLE ? 110 : 240;
+        for (int i = 0; i < drops; i++) {
+            float x = random.nextFloat() * w;
+            float y = random.nextFloat() * h;
+            if (snow) {
+                canvas.drawCircle(x, y, 1.4f + random.nextFloat(), paint);
+            } else {
+                canvas.drawLine(x, y, x - 3, y + 11, paint);
+            }
+        }
+        if (kind == Weather.Kind.STORM) {
+            path.reset();
+            path.moveTo(w - 56, 66);
+            path.lineTo(w - 72, 92);
+            path.lineTo(w - 60, 92);
+            path.lineTo(w - 66, 114);
+            path.lineTo(w - 44, 84);
+            path.lineTo(w - 56, 84);
+            path.close();
+            paint.setColor(0xFFFFD970);
+            canvas.drawPath(path, paint);
+        }
     }
 
-    private void drawCloud(Canvas canvas, float x, float y, float size) {
-        paint.setColor(0xFFE4EFF8);
+    private void drawTemperature(Canvas canvas) {
+        if (weather == null) {
+            return;
+        }
+        paint.setColor(0xFFFFFFFF);
+        paint.setShadowLayer(3, 0, 1, 0x80000000);
+        paint.setTypeface(Typeface.DEFAULT_BOLD);
+        paint.setTextSize(28);
+        canvas.drawText(weather.optInt("temperature") + "\u00b0", 20, 42, paint);
+        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTextSize(13);
+        canvas.drawText(Weather.describe(weather.optInt("code")), 20, 61, paint);
+        paint.clearShadowLayer();
+    }
+
+    private void drawCloud(Canvas canvas, int color, float x, float y, float size) {
+        paint.setColor(color);
         canvas.drawCircle(x - 18 * size, y, 11 * size, paint);
         canvas.drawCircle(x, y - 6 * size, 16 * size, paint);
         canvas.drawCircle(x + 19 * size, y, 12 * size, paint);

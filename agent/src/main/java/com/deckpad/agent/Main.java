@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.ArrayList;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -50,6 +52,7 @@ public class Main {
         House house = new House(dataDir.resolve("house.json"), energy, Main::broadcast);
         Climate climate = new Climate(dataDir.resolve("smartthings.json"), Main::broadcast,
                 text -> broadcast(noticeMessage(text)));
+        Weather weather = new Weather(dataDir.resolve("weather.json"), Main::broadcast);
 
         Javalin app = Javalin.create();
 
@@ -103,6 +106,12 @@ public class Main {
                 send(ctx, house.message());
                 send(ctx, climate.message());
                 climate.clientConnected();
+                for (String text : new String[]{house.energyMessage(), weather.message()}) {
+                    if (text != null) {
+                        send(ctx, text);
+                    }
+                }
+                weather.clientConnected();
             });
             ws.onClose(ctx -> {
                 System.out.println("Client disconnected");
@@ -123,6 +132,7 @@ public class Main {
                                 .thenAccept(ok -> send(ctx, result(ok ? "ok" : "error", id)));
                         case "climate" -> climate.command(id, msg.path("command").asText(), msg.path("value").asText())
                                 .thenAccept(ok -> send(ctx, result(ok ? "ok" : "error", id)));
+                        case "scene" -> runScene(id, house, climate, ctx);
                         case "rename" -> send(ctx, result(house.rename(id, msg.path("name").asText()) ? "ok" : "error", id));
                         default -> { }
                     }
@@ -147,6 +157,7 @@ public class Main {
         startStats();
         house.start(() -> !CLIENTS.isEmpty());
         climate.start(() -> !CLIENTS.isEmpty());
+        weather.start(() -> !CLIENTS.isEmpty());
 
         Tray.init(pairing.token(), PORT, () -> {
             nowPlaying.shutdown();
@@ -188,6 +199,30 @@ public class Main {
         for (WsContext client : CLIENTS) {
             send(client, text);
         }
+    }
+
+    /** Good morning opens the blinds, good night closes them, and leaving also turns the air conditioners off. */
+    private static void runScene(String id, House house, Climate climate, WsContext ctx) {
+        String command = switch (id) {
+            case "morning" -> "open";
+            case "night", "leave" -> "close";
+            default -> null;
+        };
+        if (command == null) {
+            send(ctx, result("error", id));
+            return;
+        }
+        var climates = "leave".equals(id) ? climate.allOff() : CompletableFuture.completedFuture(List.<String>of());
+        house.commandAll(command).thenCombine(climates, (blinds, units) -> {
+            List<String> failed = new ArrayList<>(blinds);
+            failed.addAll(units);
+            return failed;
+        }).thenAccept(failed -> {
+            ObjectNode msg = MAPPER.createObjectNode().put("type", "scene").put("id", id);
+            ArrayNode list = msg.putArray("failed");
+            failed.forEach(list::add);
+            send(ctx, msg.toString());
+        });
     }
 
     private static void handlePress(ButtonConfig config, String id, WsContext ctx) {
