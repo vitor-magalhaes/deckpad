@@ -118,6 +118,8 @@ Everything is in `%APPDATA%\DeckPad`:
 | `house.json`   | names and addresses of the Shelly devices (made by the agent) |
 | `energy.json`  | the electricity tariff (optional)                         |
 | `energy-history.json` | electricity bought and returned, by half hour (made by the agent) |
+| `rooms.json`   | the drawing of the house (optional)                       |
+| `smartthings.json` | where the SmartThings tool is (optional)              |
 | `token.txt`    | the pairing code                                          |
 
 ### Buttons
@@ -170,10 +172,39 @@ The page appears by itself when the agent finds a supported Shelly on the networ
 is not needed on the PC, and neither is an account.
 
 - Supported: Shelly 2PM (Plus and Gen3) in cover mode, and Shelly EM (first channel). Devices with a password are ignored.
-- Hold a card to give it a name. Percentages appear on blinds that were calibrated in the Shelly app.
+- Hold a card to give it a name.
 - On an energy meter, a negative value means that more is produced than used.
 - Names and addresses are kept in `%APPDATA%\DeckPad\house.json`. If the house has a second router, add its network
   there and restart the agent: `"networks": ["192.168.1"]`.
+
+### Rooms
+
+To see the blinds as a drawing of the house, create `%APPDATA%\DeckPad\rooms.json` and restart the agent. Floors go
+from top to bottom and rooms from left to right. The devices are ids from `house.json`. `scene` is the furniture:
+`bedroom`, `studio`, `kitchen` or `living`. The arrows open and close a blind, and stop it while it moves. Hold a window
+to rename its blind. Blinds that are in no room stay in a list below.
+
+```json
+{
+  "floors": [
+    [ { "name": "Bedroom", "scene": "bedroom", "devices": ["shelly2pmg3-aabbccddeeff"] } ],
+    [ { "name": "Kitchen", "scene": "kitchen", "devices": ["shelly2pmg3-112233445566", "shelly2pmg3-778899aabbcc"] } ]
+  ]
+}
+```
+
+### Air conditioners (Samsung SmartThings)
+
+The agent uses the official SmartThings command line tool (it needs Node.js), which keeps the login. Internet is needed.
+
+1. `npm install --prefix %LOCALAPPDATA%\DeckPad-smartthings --ignore-scripts @smartthings/cli`
+2. `node %LOCALAPPDATA%\DeckPad-smartthings\node_modules\@smartthings\cli\dist\src\run.js devices --capability airConditionerMode`
+   opens a login page in the browser and then lists the air conditioners.
+3. Create `%APPDATA%\DeckPad\smartthings.json` with the full path of `run.js`:
+   `{ "cli": "C:/Users/me/AppData/Local/DeckPad-smartthings/node_modules/@smartthings/cli/dist/src/run.js" }`
+4. In `rooms.json`, add `"climate": "<device id>"` to each room with an air conditioner and restart the agent.
+
+Touch the air conditioner of a room to control it. If the login ends, the page opens again and the tablet says so.
 
 ### Electricity bill
 

@@ -824,6 +824,8 @@ public class MainActivity extends Activity {
                 boolean any = housePage.update(msg);
                 railHouse.view.setVisibility(any ? View.VISIBLE : View.GONE);
                 if (!any && currentPage == housePage) showPage(homePage);
+            } else if ("climate".equals(type)) {
+                housePage.updateClimate(msg);
             } else if ("notice".equals(type)) {
                 showNotice(msg.optString("text"), false);
             } else if ("result".equals(type)) {
@@ -831,6 +833,7 @@ public class MainActivity extends Activity {
                 if ("ok".equals(msg.optString("status"))) {
                     flashQuickButton(id);
                 } else {
+                    housePage.commandFailed(id);
                     String label = labels.get(id);
                     if (label == null) label = housePage.nameOf(id);
                     showNotice("Action failed: " + (label != null ? label : id), true);

@@ -31,7 +31,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** Energy meters of the house and a card for each blind. */
+/** The house drawn by rooms, its energy meters, and a card for each blind that is in no room. */
 final class HousePage extends ScrollView {
 
     interface Sender {
@@ -43,9 +43,9 @@ final class HousePage extends ScrollView {
     private static final int PADDING_DP = 24;
     private static final int MARGIN_DP = 8;
     private static final int CARD_MIN_WIDTH_DP = 250;
-    private static final int CARD_HEIGHT_DP = 214;
+    private static final int CARD_HEIGHT_DP = 170;
+    private static final int ROOM_HEIGHT_DP = 228;
     private static final int MAX_NAME = 30; // same limit as the agent
-    private static final int[] POSITIONS = {25, 50, 75};
 
     private final Sender sender;
     private final int columns;
@@ -56,6 +56,12 @@ final class HousePage extends ScrollView {
     private final Meter[] billValues = new Meter[4];
     private final LinearLayout grid;
     private final Map<String, Card> cards = new LinkedHashMap<String, Card>();
+    private final HouseView house;
+    private final List<RoomView> rooms = new ArrayList<RoomView>();
+    private String floorPlan = "";
+    private Map<String, JSONObject> units = new LinkedHashMap<String, JSONObject>();
+    private ClimateDialog climateDialog;
+    private Map<String, JSONObject> lastCovers = new LinkedHashMap<String, JSONObject>();
 
     private static final class Meter {
         TextView name;
@@ -67,7 +73,6 @@ final class HousePage extends ScrollView {
         TextView name;
         TextView state;
         View controls;
-        View positions;
         Glyph up;
         Glyph down;
     }
@@ -83,6 +88,12 @@ final class HousePage extends ScrollView {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER_VERTICAL);
         content.setPadding(dp(PADDING_DP), dp(PADDING_DP), dp(PADDING_DP), dp(PADDING_DP));
+
+        house = new HouseView(context);
+        house.setVisibility(GONE);
+        LinearLayout.LayoutParams houseParams = new LinearLayout.LayoutParams(MATCH, WRAP);
+        houseParams.setMargins(dp(MARGIN_DP), 0, dp(MARGIN_DP), dp(MARGIN_DP));
+        content.addView(house, houseParams);
 
         meterRow = new LinearLayout(context);
         content.addView(meterRow, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -126,12 +137,30 @@ final class HousePage extends ScrollView {
 
         JSONArray covers = msg.getJSONArray("covers");
         List<String> ids = idsOf(covers);
-        // Cards are kept between updates, so a finger on a button is not interrupted.
-        if (!ids.equals(new ArrayList<String>(cards.keySet()))) {
-            buildCards(ids);
-        }
+        Map<String, JSONObject> byId = new LinkedHashMap<String, JSONObject>();
         for (int i = 0; i < covers.length(); i++) {
-            showCover(cards.get(ids.get(i)), covers.getJSONObject(i));
+            byId.put(ids.get(i), covers.getJSONObject(i));
+        }
+        lastCovers = byId;
+        JSONArray floors = msg.optJSONArray("floors");
+        String plan = floors == null ? "" : floors.toString();
+        if (!plan.equals(floorPlan)) {
+            buildHouse(floors);
+            floorPlan = plan;
+        }
+        house.refresh();
+        List<String> others = new ArrayList<String>(ids);
+        for (RoomView room : rooms) {
+            others.removeAll(room.devices);
+            room.show(byId);
+            room.showClimate(units);
+        }
+        // Cards are kept between updates, so a finger on a button is not interrupted.
+        if (!others.equals(new ArrayList<String>(cards.keySet()))) {
+            buildCards(others);
+        }
+        for (Map.Entry<String, Card> entry : cards.entrySet()) {
+            showCover(entry.getValue(), byId.get(entry.getKey()));
         }
         return !meterIds.isEmpty() || !ids.isEmpty();
     }
@@ -153,12 +182,100 @@ final class HousePage extends ScrollView {
         for (Card card : cards.values()) {
             showCover(card, null);
         }
+        for (RoomView room : rooms) {
+            room.show(null);
+            room.showClimate(null);
+        }
+        units.clear();
+        if (climateDialog != null) climateDialog.update(null);
     }
 
     String nameOf(String id) {
-        Card card = cards.get(id);
+        if (units.containsKey(id)) return units.get(id).optString("name");
+        JSONObject cover = lastCovers.get(id);
         Meter meter = meters.get(id);
-        return card != null ? card.name.getText().toString() : meter != null ? meter.name.getText().toString() : null;
+        return cover != null ? cover.optString("name") : meter != null ? meter.name.getText().toString() : null;
+    }
+
+    private void buildHouse(JSONArray floors) throws JSONException {
+        house.removeAllViews();
+        rooms.clear();
+        house.setVisibility(floors == null ? GONE : VISIBLE);
+        if (floors == null) {
+            return;
+        }
+        RoomView.Actions actions = new RoomView.Actions() {
+            @Override
+            public void command(String id, String command) {
+                sendCommand(id, command);
+            }
+
+            @Override
+            public void rename(String id) {
+                String name = nameOf(id);
+                if (name != null) showRename(id, name);
+            }
+
+            @Override
+            public void climate(String id, String room) {
+                showClimate(id, room);
+            }
+        };
+        for (int f = 0; f < floors.length(); f++) {
+            JSONArray floor = floors.getJSONArray(f);
+            LinearLayout row = new LinearLayout(getContext());
+            for (int r = 0; r < floor.length(); r++) {
+                JSONObject data = floor.getJSONObject(r);
+                JSONArray devices = data.getJSONArray("devices");
+                List<String> ids = new ArrayList<String>();
+                for (int i = 0; i < devices.length(); i++) {
+                    ids.add(devices.getString(i));
+                }
+                RoomView room = new RoomView(getContext(), data.getString("name"), data.optString("scene"),
+                        data.isNull("climate") ? "" : data.optString("climate"),
+                        rooms.size(), ids, actions);
+                rooms.add(room);
+                // Each window needs the same space.
+                row.addView(room, new LinearLayout.LayoutParams(0, MATCH, Math.max(1, ids.size())));
+            }
+            house.addView(row, new LinearLayout.LayoutParams(MATCH, dp(ROOM_HEIGHT_DP)));
+        }
+    }
+
+    void updateClimate(JSONObject msg) throws JSONException {
+        JSONArray list = msg.getJSONArray("units");
+        units.clear();
+        for (int i = 0; i < list.length(); i++) {
+            units.put(list.getJSONObject(i).getString("id"), list.getJSONObject(i));
+        }
+        for (RoomView room : rooms) {
+            room.showClimate(units);
+        }
+        if (climateDialog != null) climateDialog.update(units.get(climateDialog.id));
+    }
+
+    /** Shows the real values again when an air conditioner refused a command. */
+    void commandFailed(String id) {
+        if (climateDialog != null && climateDialog.id.equals(id)) {
+            climateDialog.failed();
+            climateDialog.update(units.get(id));
+        }
+    }
+
+    private void showClimate(final String id, String room) {
+        JSONObject unit = units.get(id);
+        if (!AirView.isAvailable(unit) || climateDialog != null && climateDialog.isShowing()) {
+            return;
+        }
+        climateDialog = new ClimateDialog(getContext(), room, unit, (command, value) -> {
+            try {
+                sender.send(new JSONObject().put("type", "climate").put("id", id).put("command", command)
+                        .put("value", value));
+            } catch (JSONException e) {
+                // Cannot happen with plain text.
+            }
+        });
+        climateDialog.show();
     }
 
     private void buildMeters(List<String> ids) {
@@ -275,14 +392,17 @@ final class HousePage extends ScrollView {
         card.up.setColor("opening".equals(state) ? Style.WAITING : Style.TEXT);
         card.down.setColor("closing".equals(state) ? Style.WAITING : Style.TEXT);
         card.controls.setAlpha(online ? 1f : 0.35f);
-        card.positions.setVisibility(online && cover.optBoolean("calibrated") ? VISIBLE : GONE);
+    }
+
+    static boolean isMoving(String state) {
+        return "opening".equals(state) || "closing".equals(state) || "calibrating".equals(state);
     }
 
     static String describe(String state, int position) {
         if ("opening".equals(state)) return "Opening...";
         if ("closing".equals(state)) return "Closing...";
         if ("calibrating".equals(state)) return "Calibrating...";
-        if (position > 0 && position < 100) return position + "% open";
+        if (position > 0 && position < 100) return "Partly open";
         if (position == 100 || "open".equals(state)) return "Open";
         if (position == 0 || "closed".equals(state)) return "Closed";
         return "Stopped";
@@ -342,20 +462,6 @@ final class HousePage extends ScrollView {
         controlsParams.topMargin = dp(14);
         view.addView(controls, controlsParams);
 
-        LinearLayout positions = new LinearLayout(getContext());
-        for (final int position : POSITIONS) {
-            TextView button = text(15, Style.TEXT_DIM, Typeface.DEFAULT_BOLD);
-            button.setText(position + "%");
-            button.setGravity(Gravity.CENTER);
-            button.setBackground(Style.ghost(getContext(), 20));
-            Style.addPressEffect(button);
-            button.setOnClickListener(v -> sendCommand(id, "position", position));
-            positions.addView(button, new LinearLayout.LayoutParams(dp(72), dp(44)));
-        }
-        card.positions = positions;
-        LinearLayout.LayoutParams positionsParams = new LinearLayout.LayoutParams(WRAP, WRAP);
-        positionsParams.topMargin = dp(6);
-        view.addView(positions, positionsParams);
         return view;
     }
 
@@ -368,19 +474,15 @@ final class HousePage extends ScrollView {
         GradientDrawable pressed = Style.rounded(Style.SURFACE_PRESSED, dp(22));
         button.setBackground(Style.pressable(Style.panel(getContext(), 22), pressed));
         Style.addPressEffect(button);
-        button.setOnClickListener(v -> sendCommand(id, command, -1));
+        button.setOnClickListener(v -> sendCommand(id, command));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(64), dp(60));
         params.leftMargin = row.getChildCount() == 0 ? 0 : dp(10);
         row.addView(button, params);
     }
 
-    private void sendCommand(String id, String command, int position) {
+    private void sendCommand(String id, String command) {
         try {
-            JSONObject message = new JSONObject().put("type", "blind").put("id", id).put("command", command);
-            if (position >= 0) {
-                message.put("position", position);
-            }
-            sender.send(message);
+            sender.send(new JSONObject().put("type", "blind").put("id", id).put("command", command));
         } catch (JSONException e) {
             // Cannot happen with plain text and numbers.
         }

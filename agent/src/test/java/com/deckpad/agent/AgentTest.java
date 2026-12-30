@@ -195,12 +195,59 @@ class AgentTest {
 
             assertFalse(house.rename("blind-x", "  "));
             assertTrue(house.rename("blind-x", "Kitchen"));
+            Files.writeString(file.resolveSibling("rooms.json"),
+                    "{\"floors\":[[{\"name\":\"Studio\",\"scene\":\"studio\",\"devices\":[\"a\"]},{\"name\":\"Broken\"}],[]]}");
+            JsonNode floors = json(new House(file, energy, m -> { }).message()).path("floors");
+            assertEquals(1, floors.size());
+            assertEquals(1, floors.get(0).size());
+            assertEquals("studio", floors.get(0).get(0).path("scene").asText());
+            assertEquals("Studio", floors.get(0).get(0).path("name").asText());
             JsonNode covers = json(new House(file, energy, m -> { }).message()).path("covers");
             assertEquals(1, covers.size());
             assertEquals("Kitchen", covers.get(0).path("name").asText());
         } finally {
             shelly.stop(0);
         }
+    }
+
+    @Test
+    void climateUsesTheTool() throws Exception {
+        // Stands in for the SmartThings tool: keeps its state in a file and records what it was asked.
+        Path tool = dir.resolve("run.js");
+        Files.writeString(tool, """
+                const fs = require('fs'), path = require('path'), log = path.join(__dirname, 'log.txt');
+                if (process.argv[2] === 'devices:commands') {
+                    fs.appendFileSync(log, process.argv[3] + ' ' + fs.readFileSync(process.argv[5], 'utf8') + '\\n');
+                } else {
+                    const s = v => ({ value: v });
+                    console.log(JSON.stringify([{ deviceId: 'ac-1', label: 'Studio', healthState: { state: 'ONLINE' },
+                        components: [{ id: 'main', capabilities: [
+                            { id: 'switch', status: { switch: s('on') } },
+                            { id: 'airConditionerMode', status: { airConditionerMode: s('heat'), supportedAcModes: s(['cool', 'heat']) } },
+                            { id: 'temperatureMeasurement', status: { temperature: s(17) } },
+                            { id: 'thermostatCoolingSetpoint', status: { coolingSetpoint: s(24) } }] }] }]));
+                }
+                """);
+        Path config = dir.resolve("smartthings.json");
+        Files.writeString(config, new ObjectMapper().writeValueAsString(java.util.Map.of("cli", tool.toString())));
+        CountDownLatch read = new CountDownLatch(1);
+        Climate climate = new Climate(config, m -> read.countDown(), m -> { }, () -> true);
+        climate.clientConnected();
+        assertTrue(read.await(20, TimeUnit.SECONDS));
+        JsonNode unit = json(climate.message()).path("units").get(0);
+        assertTrue(unit.path("on").asBoolean());
+        assertEquals(24, unit.path("target").asInt());
+        assertEquals(17, unit.path("temperature").asInt());
+
+        assertTrue(climate.command("ac-1", "target", "22").get(20, TimeUnit.SECONDS));
+        assertTrue(climate.command("ac-1", "mode", "cool").get(20, TimeUnit.SECONDS));
+        assertFalse(climate.command("ac-1", "target", "35").get());
+        assertFalse(climate.command("ac-1", "mode", "wash").get());
+        assertFalse(climate.command("other", "on", "").get());
+        List<String> asked = Files.readAllLines(dir.resolve("log.txt"));
+        assertEquals(2, asked.size());
+        assertTrue(asked.get(0).contains("\"setCoolingSetpoint\",\"arguments\":[22]"), asked.get(0));
+        assertTrue(asked.get(1).contains("\"setAirConditionerMode\",\"arguments\":[\"cool\"]"), asked.get(1));
     }
 
     private Energy energy(int billingDay) throws IOException {

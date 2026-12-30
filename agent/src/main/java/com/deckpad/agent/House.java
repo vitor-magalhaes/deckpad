@@ -38,6 +38,12 @@ public class House {
     /** house.json. The networks are others to search besides the one of the PC, such as "192.168.1". */
     private record Saved(List<String> networks, List<Device> devices) {}
 
+    /** rooms.json, written by hand: the floors from top to bottom, each with its rooms from left to right. */
+    private record Plan(List<List<Room>> floors) {}
+
+    /** The scene is the furniture that the tablet draws. The climate is the id of an air conditioner. */
+    private record Room(String name, String scene, String climate, List<String> devices) {}
+
     /** Last values read from a device. A single missed answer does not make it offline. */
     private record State(JsonNode data, int failures) {
         boolean online() {
@@ -70,6 +76,7 @@ public class House {
     private final List<String> networks = new ArrayList<>();
     private final Map<String, State> states = new ConcurrentHashMap<>();
     private final Map<String, Boolean> polling = new ConcurrentHashMap<>();
+    private final List<List<Room>> floors;
     private String lastMessage = "";
 
     public House(Path file, Energy energy, Consumer<String> broadcast) {
@@ -95,6 +102,25 @@ public class House {
         } catch (IOException e) {
             System.out.println("house.json not loaded: " + ButtonConfig.describe(e));
         }
+        floors = loadFloors(file.resolveSibling("rooms.json"));
+    }
+
+    // Kept apart from house.json, which the agent rewrites. Without it the tablet shows a plain list.
+    private static List<List<Room>> loadFloors(Path file) {
+        List<List<Room>> result = new ArrayList<>();
+        try {
+            Plan plan = Files.exists(file) ? MAPPER.readValue(file.toFile(), Plan.class) : null;
+            for (List<Room> floor : plan != null && plan.floors() != null ? plan.floors() : List.<List<Room>>of()) {
+                List<Room> rooms = floor == null ? List.of() : floor.stream()
+                        .filter(r -> r != null && r.name() != null && r.devices() != null).toList();
+                if (!rooms.isEmpty()) {
+                    result.add(rooms);
+                }
+            }
+        } catch (IOException e) {
+            System.out.println("rooms.json not loaded: " + ButtonConfig.describe(e));
+        }
+        return result;
     }
 
     /** Without a tablet connected, only the meter used for the bill is read, once a minute. */
@@ -270,6 +296,9 @@ public class House {
                     }
                 }
             }
+        }
+        if (!floors.isEmpty()) {
+            msg.set("floors", MAPPER.valueToTree(floors));
         }
         ObjectNode bill = energy.bill(Instant.now());
         if (bill != null) {

@@ -48,6 +48,8 @@ public class Main {
         Energy energy = new Energy(dataDir.resolve("energy.json"), dataDir.resolve("energy-history.json"),
                 ZoneId.systemDefault());
         House house = new House(dataDir.resolve("house.json"), energy, Main::broadcast);
+        Climate climate = new Climate(dataDir.resolve("smartthings.json"), Main::broadcast,
+                text -> broadcast(noticeMessage(text)));
 
         Javalin app = Javalin.create();
 
@@ -99,6 +101,8 @@ public class Main {
                 nowPlaying.clientConnected();
                 send(ctx, nowPlaying.message());
                 send(ctx, house.message());
+                send(ctx, climate.message());
+                climate.clientConnected();
             });
             ws.onClose(ctx -> {
                 System.out.println("Client disconnected");
@@ -116,6 +120,8 @@ public class Main {
                     switch (msg.path("type").asText()) {
                         case "press" -> handlePress(config.current(), id, ctx);
                         case "blind" -> house.command(id, msg.path("command").asText(), msg.path("position").asInt(-1))
+                                .thenAccept(ok -> send(ctx, result(ok ? "ok" : "error", id)));
+                        case "climate" -> climate.command(id, msg.path("command").asText(), msg.path("value").asText())
                                 .thenAccept(ok -> send(ctx, result(ok ? "ok" : "error", id)));
                         case "rename" -> send(ctx, result(house.rename(id, msg.path("name").asText()) ? "ok" : "error", id));
                         default -> { }
@@ -140,6 +146,7 @@ public class Main {
         });
         startStats();
         house.start(() -> !CLIENTS.isEmpty());
+        climate.start(() -> !CLIENTS.isEmpty());
 
         Tray.init(pairing.token(), PORT, () -> {
             nowPlaying.shutdown();
