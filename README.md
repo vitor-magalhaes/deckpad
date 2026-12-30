@@ -3,13 +3,21 @@
 **An old Android tablet as the control panel for your PC and your home.**
 
 DeckPad started as a do-it-yourself Stream Deck: a grid of buttons to open apps on a PC. It has grown into a
-desk panel that also shows what is playing and how the PC is doing, opens and closes the blinds, and shows
-the energy balance of the house. It runs on a tablet from 2013, on the local network, with no accounts and
-no cloud.
+desk panel that also shows what is playing and how the PC is doing, controls the blinds and the air conditioners
+from a drawing of the house, and shows the electricity and the weather. It runs on a tablet from 2013, on the local
+network. Only the air conditioners need an account, and only they and the weather use the internet.
 
-![Home page with clock, PC stats and now playing](docs/images/home.png)
+![Home page with clock, weather, PC stats and now playing](docs/images/home.png)
 
-![House page with energy meters and blinds](docs/images/house.png)
+![House page with the blinds and air conditioners of each room](docs/images/house.png)
+
+![Energy page with the estimated bill and a chart of the last 30 days](docs/images/energy.png)
+
+| Air conditioner | Weather |
+|---|---|
+| ![Controls of an air conditioner](docs/images/climate.png) | ![Weather of the next hours and days](docs/images/weather.png) |
+
+Names of rooms and places are blurred.
 
 ## What it does
 
@@ -23,10 +31,14 @@ no cloud.
 
 ### Home
 
-- **Blinds:** open, stop, close or set a position on Shelly 2PM devices
+- **House:** a drawing with every room, by day and by night, with the weather outside
+- **Blinds:** open, stop and close Shelly 2PM devices, one by one or all at once
+- **Air conditioners:** power, temperature, mode and fan of Samsung units, through SmartThings
 - **Energy:** live power from Shelly EM meters, including when the house produces more than it uses
-- **Electricity bill:** estimated cost today, so far and at the end of the billing period, with a two-price tariff
-- Devices are found automatically and controlled directly over the local network
+- **Electricity bill:** estimated cost today, so far and at the end of the billing period, with a two-price tariff,
+  and a chart of the last 30 days
+- **Weather:** now, the next hours and the next days
+- Shelly devices are found automatically and controlled directly over the local network
 
 ### Everywhere
 
